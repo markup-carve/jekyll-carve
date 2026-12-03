@@ -46,9 +46,9 @@ RSpec.describe "the engine release after carve-lang 0.1.13" do
       allow(Jekyll.logger).to receive(:warn) { |topic, message| warnings << "#{topic} #{message}" }
     end
 
-    it "reports a --- thematic break as thematic-break-spelling" do
-      converter.convert("a\n\n---\n\nb\n")
-      expect(warnings.join("\n")).to include("thematic-break-spelling")
+    it "reports mixed heading markers" do
+      converter.convert("= A\n\n# B\n")
+      expect(warnings.join("\n")).to include("heading-marker-mixed")
     end
 
     it "accepts the canonical *** break" do
@@ -56,14 +56,14 @@ RSpec.describe "the engine release after carve-lang 0.1.13" do
       expect(warnings).to be_empty
     end
 
-    it "reports a glued alignment marker as deprecated-cell-alignment" do
-      converter.convert("|=< A |\n| a |\n")
-      expect(warnings.join("\n")).to include("deprecated-cell-alignment")
+    it "keeps the 0.1 migration notices off" do
+      converter.convert("|=< A |\n| a |\n\n---\n")
+      expect(warnings).to be_empty
     end
 
-    it "fails a strict build on the new rule" do
+    it "fails a strict build on a finding" do
       strict = Jekyll::Carve::Converter.new({ "carve" => { "lint" => "strict" } })
-      strict.convert("a\n\n---\n\nb\n")
+      strict.convert("= A\n\n# B\n")
       expect { strict.check_lint! }.to raise_error(Jekyll::Errors::FatalException)
     end
   end

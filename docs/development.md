@@ -16,7 +16,7 @@ the loaded library disagree. CI runs it before the suite:
 
 ```sh
 bundle exec ruby script/verify_engine_pin.rb
-# carve-lang 0.1.14 from https://github.com/markup-carve/carve-rb (Gemfile pins carve-rb ca957d13fa9a2c83329298c4350be92ddff76cbb)
+# carve-lang 0.1.14 from https://github.com/markup-carve/carve-rb (Gemfile pins carve-rb f1d3a6090ffe36069b0503c48c9cbfc2cf405dd6)
 ```
 
 An installed copy of this gem resolves differently, through the range
@@ -27,5 +27,4 @@ still does what the floor claims, and `script/consumer_engine_probe.rb` asks the
 same of an actual `gem install`, daily in `Engine drift` and again before every
 release.
 
-There is no committed `Gemfile.lock`, and that is deliberate: a bundler 4
-lockfile would need Ruby 3.2 or newer, and CI still runs a 3.1 job.
+There is no committed `Gemfile.lock`, and that is deliberate.

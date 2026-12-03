@@ -9,7 +9,7 @@ moves therefore get an entry of their own.
 ## [Unreleased]
 
 jekyll-carve renders through Carve 0.2 and needs carve-lang 0.2. The 0.1
-extension names keep working and map to the 0.2 standard extensions.
+extension names map to the 0.2 standard extensions.
 
 ### Breaking
 
@@ -18,6 +18,10 @@ extension names keep working and map to the 0.2 standard extensions.
   follows 0.2 (see the spec's `UPGRADING.md`) (#42, #43).
 - Raw HTML is escaped by default; the new `carve.raw_html: true` emits it
   verbatim (#42).
+- Needs Ruby 3.2 or newer, as carve-lang 0.2 does (#53).
+- `carve.heading_shift` (0 to 5) moves every heading down. It replaces the
+  `heading-level-shift` extension, which Carve 0.2 removed; listing that name
+  fails the build with a message that names the setting (#53).
 - Include warnings name the cause (`include-not-found`, `include-outside-root`,
   ...) instead of one `include-unresolved`, and the 0.1 denial line at
   `--verbose` is gone. Without `carve.includes`, lint reports each directive as

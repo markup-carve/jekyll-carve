@@ -192,6 +192,14 @@ module Jekyll
         carve_config["raw_html"] == true
       end
 
+      # `carve.heading_shift` moves every heading down by 0 to 5 levels.
+      def heading_shift
+        value = carve_config.fetch("heading_shift", 0)
+        return value if value.is_a?(Integer) && value.between?(0, 5)
+
+        raise ArgumentError, "carve.heading_shift: expected a number from 0 to 5, got #{value.inspect}"
+      end
+
       private
 
       # The gemspec range cannot tell the unreleased 0.2 binding from 0.1.x (both
@@ -224,7 +232,6 @@ module Jekyll
         "fenced-render-vega-lite" => ["carve.fencedRender.vega-lite"],
         "fenced-render-wavedrom" => ["carve.fencedRender.wavedrom"],
         "glossary" => ["carve.glossary"],
-        "heading-level-shift" => ["carve.headingLevelShift"],
         "heading-numbers" => ["carve.headingNumbers"],
         "heading-permalinks" => ["carve.headingPermalinks"],
         "heading-reference" => ["carve.headingReference"],
@@ -243,6 +250,9 @@ module Jekyll
         "wikilinks" => ["carve.wiki"],
       }.freeze
 
+      # Carve 0.2 replaced this extension with the render option `headingShift`.
+      REMOVED_HEADING_SHIFT = %w[heading-level-shift carve.headingLevelShift].freeze
+
       # Standard extensions without a standard renderer in the engine.
       NO_STANDARD_RENDERER = %w[carve.cite].freeze
 
@@ -251,6 +261,10 @@ module Jekyll
       def engine_extensions
         names = carve_extensions.flat_map do |entry|
           name = entry.to_s
+          if REMOVED_HEADING_SHIFT.include?(name.tr("_", "-"))
+            raise ArgumentError,
+                  "carve.extensions: #{name} is no extension in Carve 0.2; set carve.heading_shift: 1 instead"
+          end
           next [name] if name.start_with?("carve.")
 
           LEGACY_EXTENSIONS.fetch(name.tr("_", "-"), [name])
@@ -265,14 +279,21 @@ module Jekyll
         names.reject { |name| NO_STANDARD_RENDERER.include?(name) }.to_h { |name| [name, "standard"] }
       end
 
+      def shift_option
+        shift = heading_shift
+        shift.zero? ? {} : { heading_shift: shift }
+      end
+
       def render(content, document, root)
         extensions = engine_extensions
+        shift = shift_option
         if root.nil?
           return ::Carve.to_html(content,
                                  extensions: extensions,
                                  renderers: engine_renderers(extensions),
                                  symbols: carve_symbols,
-                                 raw_html: raw_html?)
+                                 raw_html: raw_html?,
+                                 **shift)
         end
 
         unless ::Carve.respond_to?(:to_html_with_includes)
@@ -286,7 +307,8 @@ module Jekyll
                                                  extensions: extensions,
                                                  renderers: engine_renderers(extensions),
                                                  symbols: carve_symbols,
-                                                 raw_html: raw_html?)
+                                                 raw_html: raw_html?,
+                                                 **shift)
         rescue ArgumentError => e
           # A relative root, or a page outside it. Both are decided by the
           # engine; what this adds is the key and the page to look at.

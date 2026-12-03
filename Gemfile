@@ -27,5 +27,5 @@ if carve_rb && !carve_rb.empty?
   gem "carve-lang", path: File.expand_path(carve_rb)
 else
   # The engine is the unreleased Carve 0.2 binding, built from source.
-  gem "carve-lang", git: "https://github.com/markup-carve/carve-rb", ref: "ca957d13fa9a2c83329298c4350be92ddff76cbb"
+  gem "carve-lang", git: "https://github.com/markup-carve/carve-rb", ref: "f1d3a6090ffe36069b0503c48c9cbfc2cf405dd6"
 end

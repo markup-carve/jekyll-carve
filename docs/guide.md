@@ -57,8 +57,8 @@ A 0.1 name is read as its 0.2 counterpart, in either spelling (`math_block` or
 `fenced-render-<word>` (graphviz also claims `dot`, plantuml also `puml`), `semantic-span`, `smart-quotes`, `color-swatch`,
 `wikilinks` (`carve.wiki`), `citations` (`carve.references`), `glossary`,
 `index`, `img-fence`, `tab-normalize`, and the navigation extensions
-`heading-permalinks`, `heading-numbers`, `heading-level-shift`,
-`heading-reference`, `table-of-contents` (`carve.toc`, a table at the top of
+`heading-permalinks`, `heading-numbers`, `heading-reference`,
+`table-of-contents` (`carve.toc`, a table at the top of
 the page), `toc` (`carve.tocPlacement`, a table where a `::: toc` block
 stands), `external-links`, `autolink` and `link-policy`.
 
@@ -66,6 +66,12 @@ The 0.2 Ruby binding enables an extension by name only, so `carve.extensions`
 takes names, not options. In an included file, an extension claims its
 construct only when the including page uses it too
 ([carve-rs#4481](https://github.com/markup-carve/carve-rs/issues/4481)).
+
+### `carve.heading_shift`
+
+`heading_shift: 1` moves every heading down one level, for a layout that writes
+the page's `<h1>` itself. It takes `0` (default) to `5` and replaces the 0.1
+`heading-level-shift` extension, which Carve 0.2 removed.
 
 ### `carve.raw_html`
 
