@@ -30,11 +30,6 @@ plugins:
   - jekyll-carve
 ```
 
-> [!NOTE]
-> `carve-lang` is the unreleased Carve 0.2 binding, pinned in
-> `Gemfile` to a carve-rb commit. Bundler compiles its Rust extension,
-> which needs Rust 1.88 or newer (`cargo`), libclang and Ruby development headers.
-
 ## Configuration
 
 Carve engine options are read from `_config.yml` under the `carve` key:
