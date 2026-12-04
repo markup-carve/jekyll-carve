@@ -95,7 +95,6 @@ RSpec.describe Jekyll::Carve::Converter do
     {
       "heading_permalinks" => ["# Hi\n", 'class="permalink"'],
       "heading-numbers" => ["# Hi\n", '<span class="section-number">1</span>'],
-      "heading_level_shift" => ["# Hi\n", "<h2>Hi</h2>"],
       "table-of-contents" => ["# Hi\n", '<nav class="toc"'],
       "external_links" => ["[x](https://example.org)\n", 'target="_blank"'],
       "autolink" => ["See https://example.org\n", '<a href="https://example.org">'],
@@ -366,6 +365,30 @@ RSpec.describe Jekyll::Carve::Converter do
       it "raises on a source that is neither a mapping nor a path" do
         expect { converter_for([42]).carve_symbols }
           .to raise_error(ArgumentError, /expected a mapping or a path/)
+      end
+    end
+  end
+
+  describe "carve.heading_shift" do
+    def convert_with(carve, source = "= A\n")
+      described_class.new({ "carve" => carve }).convert(source)
+    end
+
+    it "moves every heading down" do
+      expect(convert_with({})).to include("<h1>A</h1>")
+      expect(convert_with({ "heading_shift" => 1 })).to include("<h2>A</h2>")
+    end
+
+    it "refuses a value outside 0 to 5" do
+      [-1, 6, "2"].each do |value|
+        expect { convert_with({ "heading_shift" => value }) }.to raise_error(ArgumentError, /heading_shift/)
+      end
+    end
+
+    it "is named when a site lists the removed extension" do
+      %w[heading-level-shift heading_level_shift carve.headingLevelShift].each do |name|
+        expect { convert_with({ "extensions" => [name] }) }
+          .to raise_error(ArgumentError, /carve\.heading_shift: 1/)
       end
     end
   end

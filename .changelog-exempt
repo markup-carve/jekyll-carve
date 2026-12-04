@@ -1,0 +1,5 @@
+# Merged pull requests that carry no changelog entry, one per line: <number>: <reason>
+50: branch references in CI and docs
+45: intermediate development engine pin superseded by the released carve-lang 0.2.0 pin
+49: final source binding pin superseded by the released carve-lang 0.2.0 pin
+54: changelog-only edit already incorporated into the 0.2.0 section

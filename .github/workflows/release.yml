@@ -101,9 +101,8 @@ jobs:
       # only way to check the claim rather than restate it.
       #
       # It runs against the INSTALLED gem, not the checkout: Gemfile pins an
-      # engine by git ref for development, and a consumer gets whatever the
-      # floor resolves. Those are different engines and this repository has
-      # already been bitten by the difference.
+      # exact release for development, while a consumer resolves through the
+      # gemspec range. Those can be different engines.
       #
       # The probe itself lives in `script/consumer_engine_probe.rb` because the
       # daily `consumer` job in `.github/workflows/engine-drift.yml` has to ask

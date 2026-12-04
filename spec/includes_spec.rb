@@ -54,6 +54,17 @@ RSpec.describe "Carve includes" do
     Jekyll::Carve::Rendering.clear
   end
 
+  describe "heading shift with includes" do
+    let(:config) do
+      { "source" => File.join(@root, "site"),
+        "carve" => { "includes" => true, "heading_shift" => 1 } }
+    end
+
+    it "passes the setting through the include render" do
+      expect(render("index.crv", "# Hi\n")).to include("<h2")
+    end
+  end
+
   describe "the switch" do
     it "leaves a directive literal while includes are off" do
       plain = Jekyll::Carve::Converter.new("source" => File.join(root, "site"))
