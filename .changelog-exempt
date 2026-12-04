@@ -1,0 +1,2 @@
+# Merged pull requests that carry no changelog entry, one per line: <number>: <reason>
+50: branch references in CI and docs
