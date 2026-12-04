@@ -15,8 +15,8 @@ gemspec
 # reads it back in CI: the Gemfile, the resolved bundle and the loaded library
 # must name the same version, from RubyGems.
 #
-# There is no committed Gemfile.lock: bundler 4 lockfiles need Ruby >= 3.2,
-# and CI still runs a 3.1 leg.
+# There is no committed Gemfile.lock: CI resolves dependencies on each supported
+# Ruby version, so the suite also catches changes in transitive dependencies.
 #
 # CARVE_RB_PATH swaps in a local carve-rb checkout for development. It is
 # opt-in, and verify_engine_pin.rb refuses a run that used it.

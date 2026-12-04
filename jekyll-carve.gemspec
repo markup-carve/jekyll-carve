@@ -33,7 +33,7 @@ Gem::Specification.new do |spec|
 
   # The range is the 0.2 line only: on this org's 0.x line `0.2` is the major,
   # so < 0.3.0 admits every 0.2 minor and stops at the next breaking engine.
-  # `Gemfile` pins a carve-rb revision for development instead; see that file.
+  # `Gemfile` pins the released engine used by the development suite.
   spec.add_dependency "carve-lang", ">= 0.2.0", "< 0.3.0"
   spec.add_dependency "jekyll", ">= 4.0"
 

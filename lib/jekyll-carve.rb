@@ -202,13 +202,12 @@ module Jekyll
 
       private
 
-      # The gemspec range cannot tell the unreleased 0.2 binding from 0.1.x (both
-      # report 0.1.x), so the 0.2 API is checked by its `Carve.call` entry point.
+      # Check the 0.2 API as well as the declared dependency range.
       def require_carve_02!
         return if ::Carve.respond_to?(:call)
 
         raise ArgumentError,
-              "jekyll-carve needs the Carve 0.2 carve-lang (carve-rb main); " \
+              "jekyll-carve needs the Carve 0.2 carve-lang; " \
               "the installed carve-lang #{::Carve::VERSION} is a 0.1 engine"
       end
 

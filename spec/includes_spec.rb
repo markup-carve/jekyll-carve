@@ -54,20 +54,14 @@ RSpec.describe "Carve includes" do
     Jekyll::Carve::Rendering.clear
   end
 
-  describe "the 0.1 heading-level-shift name" do
+  describe "heading shift with includes" do
     let(:config) do
       { "source" => File.join(@root, "site"),
-        "carve" => { "includes" => true, "extensions" => ["heading-level-shift"] } }
+        "carve" => { "includes" => true, "heading_shift" => 1 } }
     end
 
-    it "shifts headings, or names the binding that cannot" do
-      takes_shift = ::Carve.method(:render_with_includes).parameters.any? { |_, name| name == :heading_shift }
-      if takes_shift
-        expect(render("index.crv", "# Hi\n")).to include("<h2")
-      else
-        expect { render("index.crv", "# Hi\n") }
-          .to raise_error(ArgumentError, /heading-level-shift with carve\.includes/)
-      end
+    it "passes the setting through the include render" do
+      expect(render("index.crv", "# Hi\n")).to include("<h2")
     end
   end
 

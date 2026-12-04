@@ -20,9 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # carve-lang is a git pin, so bundler compiles its Rust extension.
-      # rb-sys bindgen needs a libclang with its resource headers (stdbool.h);
-      # without them Ruby 3.2 headers fail on `bool`. Same probe as carve-rb.
+      # Some published carve-lang platforms compile a native extension.
+      # rb-sys bindgen needs a libclang with its resource headers (stdbool.h).
       - name: Find a complete libclang for the native extension
         run: |
           for lib in $(find /usr/lib -maxdepth 4 \
