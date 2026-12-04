@@ -17,7 +17,7 @@ extension names keep working and map to the 0.2 standard extensions.
 
 - Port to Carve 0.2: pages render and lint through the carve-lang 0.2
   binding, and the plugin requires carve-lang `>= 0.2.0, < 0.3.0`. HTML
-  follows 0.2 (see the spec's `UPGRADING.md`) (#42).
+  follows 0.2 (see the spec's `UPGRADING.md`) (#42, #43).
 - Raw HTML is escaped by default; the new `carve.raw_html: true` emits it
   verbatim (#42).
 - Include warnings name the cause (`include-not-found`, `include-outside-root`,
