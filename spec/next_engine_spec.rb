@@ -53,6 +53,11 @@ RSpec.describe "the engine release after carve-lang 0.1.13" do
       expect(warnings).to be_empty
     end
 
+    it "reports mixed heading markers" do
+      converter.convert("= A\n\n# B\n")
+      expect(warnings.join("\n")).to include("heading-marker-mixed")
+    end
+
     it "accepts the canonical *** break" do
       converter.convert("a\n\n***\n\nb\n")
       expect(warnings).to be_empty
@@ -67,6 +72,12 @@ RSpec.describe "the engine release after carve-lang 0.1.13" do
       strict = Jekyll::Carve::Converter.new({ "carve" => { "lint" => "strict" } })
       strict.convert("a\n\n---\n\nb\n")
       expect { strict.check_lint! }.not_to raise_error
+    end
+
+    it "fails a strict build on a finding" do
+      strict = Jekyll::Carve::Converter.new({ "carve" => { "lint" => "strict" } })
+      strict.convert("= A\n\n# B\n")
+      expect { strict.check_lint! }.to raise_error(Jekyll::Errors::FatalException)
     end
   end
 end

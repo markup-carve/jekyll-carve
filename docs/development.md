@@ -27,5 +27,4 @@ still does what the floor claims, and `script/consumer_engine_probe.rb` asks the
 same of an actual `gem install`, daily in `Engine drift` and again before every
 release.
 
-There is no committed `Gemfile.lock`, and that is deliberate: a bundler 4
-lockfile would need Ruby 3.2 or newer, and CI still runs a 3.1 job.
+There is no committed `Gemfile.lock`, and that is deliberate.
