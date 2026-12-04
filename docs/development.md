@@ -9,14 +9,13 @@ bundle exec rspec   # run the converter unit tests
 
 ### Which engine you are testing against
 
-`Gemfile` pins `carve-lang` to a carve-rb commit (the
-unreleased Carve 0.2 binding, compiled by Bundler), and
+`Gemfile` pins `carve-lang` to an exact release, and
 `script/verify_engine_pin.rb` refuses when the Gemfile, the resolved bundle and
 the loaded library disagree. CI runs it before the suite:
 
 ```sh
 bundle exec ruby script/verify_engine_pin.rb
-# carve-lang 0.2.0 from https://github.com/markup-carve/carve-rb (Gemfile pins carve-rb ca957d13fa9a2c83329298c4350be92ddff76cbb)
+# carve-lang 0.2.0 from rubygems.org (Gemfile pins 0.2.0)
 ```
 
 An installed copy of this gem resolves differently, through the range
