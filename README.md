@@ -19,7 +19,3 @@ plugins: [jekyll-carve]
 - [Carve documentation](https://markup-carve.github.io/carve/)
 - [Documentation index](docs/README.md)
 - [Development](docs/development.md)
-
-## License
-
-[MIT](LICENSE)
