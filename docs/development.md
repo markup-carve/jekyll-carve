@@ -15,11 +15,11 @@ the loaded library disagree. CI runs it before the suite:
 
 ```sh
 bundle exec ruby script/verify_engine_pin.rb
-# carve-lang 0.2.0 from rubygems.org (Gemfile pins 0.2.0)
+# carve-lang 0.2.1 from rubygems.org (Gemfile pins 0.2.1)
 ```
 
 An installed copy of this gem resolves differently, through the range
-`jekyll-carve.gemspec` declares - today `>= 0.2.0, < 0.3.0`. The two can
+`jekyll-carve.gemspec` declares - today `>= 0.2.1, < 0.3.0`. The two can
 differ, and both are checked:
 `spec/engine_floor_spec.rb` asks whether the engine under `bundle exec rspec`
 still does what the floor claims, and `script/consumer_engine_probe.rb` asks the
