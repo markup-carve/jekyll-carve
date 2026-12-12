@@ -18,13 +18,4 @@ gemspec
 # There is no committed Gemfile.lock: CI resolves dependencies on each supported
 # Ruby version, so the suite also catches changes in transitive dependencies.
 #
-# CARVE_RB_PATH swaps in a local carve-rb checkout for development. It is
-# opt-in, and verify_engine_pin.rb refuses a run that used it.
-carve_rb = ENV["CARVE_RB_PATH"]
-if carve_rb && !carve_rb.empty?
-  raise "CARVE_RB_PATH=#{carve_rb} is not a directory" unless File.directory?(carve_rb)
-
-  gem "carve-lang", path: File.expand_path(carve_rb)
-else
-  gem "carve-lang", git: "https://github.com/markup-carve/carve-rb", ref: "f85464f0004a4cfad0c6fe6c9917e27da64659dd"
-end
+gem "carve-lang", "= 0.2.1"
