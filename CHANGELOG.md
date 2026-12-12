@@ -10,13 +10,16 @@ moves therefore get an entry of their own.
 
 ## [0.2.1] - 2026-12-12
 
-Jekyll pages render through the carve-lang 0.2.1 Ruby binding. The published
-gem will replace the exact release-cut pin before publication.
+Jekyll pages render through the published carve-lang 0.2.1 Ruby gem (#60).
 
 ### Fixes
 
 - `<=>` remains text, and the six long-arrow spellings render as arrows.
-- Require the 0.2.1 engine line for the updated AST 3.0 contract.
+- Require the 0.2.1 engine line for the updated AST 3.0 contract (#60).
+
+### Improvements
+
+- README badges and a shorter license section (#58, #59).
 
 
 ## [0.2.0] - 2026-12-04
