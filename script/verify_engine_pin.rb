@@ -8,9 +8,8 @@
 # `bundle exec rspec` green and said nothing:
 #
 #   * the version is dropped or loosened, so the bundle floats;
-#   * `CARVE_RB_PATH` is set in the environment, which swaps the pinned engine
-#     for whatever a sibling working tree is parked on - the failure #3 was
-#     opened for, where a suite was 12 of 12 green over an engine that still
+#   * a local path replaces the published engine in the bundle, as happened
+#     in failure #3, where a suite was 12 of 12 green over an engine that still
 #     rendered `javascript:` out of a list-valued URL attribute;
 #   * a restored bundler cache resolved before the pin last moved.
 #
