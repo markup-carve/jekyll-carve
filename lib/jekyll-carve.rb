@@ -286,6 +286,12 @@ module Jekyll
       # carve-lang's default cap on include warnings per page.
       INCLUDE_WARNING_LIMIT = 100
 
+      # Include notices on an expanded file, which the engine does not cap.
+      UNCAPPED_INCLUDE_NOTICES = %w[
+        include-attributes-unused include-expanded-roundtrip include-footnote-rename
+        include-heading-clamp include-id-rename include-lines-table-rows-hint
+      ].freeze
+
       # Check the 0.2 API as well as the declared dependency range.
       def require_carve_02!
         return if ::Carve.respond_to?(:call)
@@ -446,11 +452,17 @@ module Jekyll
       # carve-lang 0.2.3 lint reports no suppressed count, so strict fails closed.
       def hidden_by_limit(page, reported, findings)
         return 0 if findings.size == reported.size
-        return 0 if reported.count { |finding| finding[:code].to_s.start_with?("include-") } < INCLUDE_WARNING_LIMIT
+        return 0 if reported.count { |finding| capped_include?(finding[:code].to_s) } < INCLUDE_WARNING_LIMIT
 
         Jekyll.logger.warn "Carve lint:",
                            "#{page}: include warnings past the engine limit may hide findings; strict counts them"
         1
+      end
+
+      # Whether the engine's include warning cap covers this code: include
+      # failures do, the notices about an included file that did expand do not.
+      def capped_include?(code)
+        code.start_with?("include-") && !UNCAPPED_INCLUDE_NOTICES.include?(code)
       end
 
       # A 1-based line and character column for a UTF-8 byte offset in text.

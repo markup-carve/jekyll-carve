@@ -187,6 +187,14 @@ RSpec.describe "carve.lint" do
       expect { converter.check_lint! }.to raise_error(Jekyll::Errors::FatalException, /1 lint finding/)
     end
 
+    it "passes strict when an uncapped include notice passes the limit" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-heading-clamp" => "off" })
+      write("part.crv", "###### h\n\n" * 101)
+      render("index.crv", "---\n---\n", "{{ part.crv @shift:1 }}\n")
+      expect(warnings).to be_empty
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
     it "passes strict when lint deduplicates repeated include warnings" do
       carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
       write("part.crv", "{{ missing.crv }}\n")
