@@ -537,11 +537,12 @@ module Jekyll
 
       # The page's source file as an absolute path, or nil when there is none.
       #
-      # `Jekyll::Page#path` is relative to the site source, or the front matter
-      # `path` value, so a page goes by `relative_path` as Jekyll's regenerator
-      # does. `Jekyll::Document#path` is absolute; the engine needs that.
+      # `Jekyll::Page#path` is relative, or the front matter `path` value. The
+      # file a page was read from, in the site or in a theme, is kept only in
+      # `@path`. `Jekyll::Document#path` is already absolute.
       def source_path(document)
-        path = (document.is_a?(Jekyll::Page) ? document.relative_path : document&.path).to_s
+        path = document.instance_variable_get(:@path).to_s if document.is_a?(Jekyll::Page)
+        path = (document.is_a?(Jekyll::Page) ? document.relative_path : document&.path).to_s if path.to_s.empty?
         return nil if path.empty?
         return path if Pathname.new(path).absolute?
 

@@ -79,6 +79,25 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("sub/moved.html")).to include("nested fragment")
   end
 
+  it "resolves a theme asset page from the theme root" do
+    theme = File.join(@dir, "theme")
+    FileUtils.mkdir_p(File.join(theme, "assets"))
+    File.write(File.join(theme, "assets", "page.crv"),
+               "---\nrender_with_liquid: false\n---\n\n{{ frag.crv }}\n")
+    File.write(File.join(theme, "assets", "frag.crv"), "theme fragment\n")
+    write("assets/frag.crv", "site fragment\n")
+    config = Jekyll.configuration("source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+                                  "quiet" => true, "carve" => { "includes" => true, "include_root" => @dir })
+    site = Jekyll::Site.new(config)
+    site.reset
+    site.read
+    allow(site).to receive(:theme).and_return(instance_double(Jekyll::Theme, root: theme))
+    site.pages << Jekyll::Page.new(site, theme, "assets", "page.crv")
+    site.render
+    site.write
+    expect(output("assets/page.html")).to include("theme fragment")
+  end
+
   it "still refuses an include that escapes the root" do
     File.write(File.join(@dir, "outside.crv"), "UNCONTAINED BODY\n")
     write("escape.crv", "---\nrender_with_liquid: false\n---\n\n{{ ../outside.crv }}\n")
