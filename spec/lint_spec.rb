@@ -124,6 +124,11 @@ RSpec.describe "carve.lint" do
       expect { converter.convert("x\n") }.to raise_error(ArgumentError, /carve.lint_rules: "heading-marker-mixed": expected on or off/)
     end
 
+    it "is checked at the end of a build that converted no page" do
+      carve["lint_rules"] = ["no-such-rule"]
+      expect { converter.check_lint! }.to raise_error(ArgumentError, /unknown rule no-such-rule/)
+    end
+
     it "refuses a value of another shape" do
       carve["lint_rules"] = "heading-marker-mixed"
       expect { converter.convert("x\n") }.to raise_error(ArgumentError, /expected a mapping of rule ids/)
@@ -171,6 +176,13 @@ RSpec.describe "carve.lint" do
       render("index.crv", "---\n---\n", "{.x}\n{{ missing.crv }}\n")
       expect(warnings.grep(/include-attributes-unused/).size).to eq(1)
       expect(warnings.grep(/include-not-found/).size).to eq(1)
+    end
+
+    it "logs an enabled include finding the include pass dropped at its cap" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      write("part.crv", "{{ missing.crv }}\n")
+      render("index.crv", "---\n---\n", ("{{ part.crv }}\n\n" * 101) + "{{ ../outside.crv }}\n")
+      expect(warnings.grep(/include-outside-root/).size).to eq(1)
     end
 
     it "silences an include warning turned off" do

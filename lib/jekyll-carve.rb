@@ -2,6 +2,7 @@
 
 require "json"
 require "pathname"
+require "set"
 
 require "jekyll"
 require "carve"
@@ -64,6 +65,7 @@ module Jekyll
         document = Rendering.current
         root = include_root
         include_page = !(root.nil? || document.nil? || document.path.to_s.empty?)
+        @logged_includes = Set.new
         html = render(content.to_s, document, include_page ? root : nil)
         lint(content.to_s, document, include_page ? root : nil) if lint_mode
         html
@@ -111,6 +113,11 @@ module Jekyll
       # Called from the `:site, :post_render` hook below, so every page is
       # linted and reported before the build stops.
       def check_lint!
+        # Validate the settings even when no Carve page was converted.
+        if lint_mode
+          lint_rules
+          lint_platforms
+        end
         return unless lint_mode == :strict && lint_findings.positive?
 
         raise Jekyll::Errors::FatalException,
@@ -428,7 +435,7 @@ module Jekyll
         offset = front_matter_lines(document)
         own = root && Pathname.new(document.path.to_s).relative_path_from(Pathname.new(root)).to_s
         findings.each do |finding|
-          next if root && finding[:code].start_with?("include-") && finding[:channel] == "parse"
+          next if root && @logged_includes.include?(include_key(finding))
 
           origin = finding[:file]
           origin = nil if origin == own
@@ -457,6 +464,11 @@ module Jekyll
         Jekyll.logger.warn "Carve lint:",
                            "#{page}: include warnings past the engine limit may hide findings; strict counts them"
         1
+      end
+
+      # What identifies one include warning across the render and lint passes.
+      def include_key(warning)
+        [warning[:code].to_s, warning[:file], warning.dig(:range, :startOffset)]
       end
 
       # Whether the engine's include warning cap covers this code: include
@@ -491,6 +503,7 @@ module Jekyll
           next unless warning[:code].to_s.start_with?("include-") && warning[:channel] == "parse"
           next if lint_mode && lint_rule_off?(warning[:code])
 
+          @logged_includes << include_key(warning)
           origin = warning[:file]
           where = origin && origin != page ? "#{page} (#{origin})" : page
           Jekyll.logger.warn "Carve:", "#{where}: #{warning[:code]}: #{warning[:message]}"
