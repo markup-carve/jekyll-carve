@@ -186,6 +186,13 @@ RSpec.describe "carve.lint" do
       expect { converter.check_lint! }.not_to raise_error
     end
 
+    it "passes strict at the include warning limit when only render losses overflow" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      body = (1..100).map { |i| "{{ m#{i}.crv }}\n\n" }.join + "``` =tex\nx\n```\n"
+      render("index.crv", "---\n---\n", body)
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
     it "passes strict when a rule turned off stays under the include warning limit" do
       carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
       body = "{{ missing.crv }}\n\n" + ("``` =tex\nx\n```\n\n" * 101)
