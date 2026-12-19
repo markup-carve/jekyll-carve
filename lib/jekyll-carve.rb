@@ -532,7 +532,15 @@ module Jekyll
         regenerator = document.site&.regenerator
         return unless regenerator.respond_to?(:add_dependency)
 
-        regenerator.add_dependency(source_path(document), target)
+        regenerator.add_dependency(regenerator_key(document), target)
+      end
+
+      # The path Jekyll's regenerator files this page under. For a page that is
+      # the site-source path even when a theme supplied the file.
+      def regenerator_key(document)
+        return source_path(document) unless document.is_a?(Jekyll::Page) && document.site
+
+        document.site.in_source_dir(document.relative_path)
       end
 
       # The page's source file as an absolute path, or nil when there is none.
