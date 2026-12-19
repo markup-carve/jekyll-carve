@@ -8,6 +8,20 @@ moves therefore get an entry of their own.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-19
+
+Jekyll pages lint with the carve-lang 0.2.3 engine, and sites can turn single lint rules on or off (#63).
+
+### Fixes
+
+- Include lint findings that only the lint pass reports, such as `include-attributes-unused`, are logged instead of only counted toward `strict` (#63).
+
+### Improvements
+
+- `carve.lint_rules` turns single lint rules on or off. carve-lang 0.2.3 makes eight style rules opt-in, including `heading-marker-mixed`; list one to report it again (#63).
+- `carve.lint_platforms` names the platforms, such as `github`, that the platform reference rules check (#63).
+- The development suite and CI measure carve-lang 0.2.3 (#63).
+
 ## [0.2.1] - 2026-12-12
 
 Jekyll pages render through the published carve-lang 0.2.1 Ruby gem (#60).
