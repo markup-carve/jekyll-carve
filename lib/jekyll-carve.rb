@@ -428,7 +428,7 @@ module Jekyll
         offset = front_matter_lines(document)
         own = root && Pathname.new(document.path.to_s).relative_path_from(Pathname.new(root)).to_s
         findings.each do |finding|
-          next if root && finding[:code].start_with?("include-")
+          next if root && finding[:code].start_with?("include-") && finding[:channel] == "parse"
 
           origin = finding[:file]
           origin = nil if origin == own

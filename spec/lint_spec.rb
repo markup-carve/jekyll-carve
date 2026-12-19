@@ -167,6 +167,12 @@ RSpec.describe "carve.lint" do
       expect(warnings.grep(/include-not-found/).size).to eq(1) # C2-N-061
     end
 
+    it "logs a lint-channel include finding the include pass does not" do
+      render("index.crv", "---\n---\n", "{.x}\n{{ missing.crv }}\n")
+      expect(warnings.grep(/include-attributes-unused/).size).to eq(1)
+      expect(warnings.grep(/include-not-found/).size).to eq(1)
+    end
+
     it "silences an include warning turned off" do
       carve["lint_rules"] = { "include-not-found" => "off" }
       render("index.crv", "---\n---\n", "{{ missing.crv }}\n")
