@@ -269,9 +269,9 @@ included files too. A rule set to `off` is also dropped where the engine
 reports it outside the lint pass, such as `include-no-resolver` and the include
 warnings described under `carve.includes`, so it neither logs nor counts toward
 `strict`. The "further include warnings suppressed" line names no rule, so it
-is still logged. When warnings of a rule turned off fill the engine's include
-warning limit, a finding past the limit is never reported, so `strict` counts
-one finding for that page.
+is still logged. When rules turned off drop findings from a page whose lint
+pass reached the engine's cap of 100 include warnings, a finding past the cap
+may never have been reported, so `strict` counts one finding for that page.
 
 YAML reads a bare `on` or `off` as `true` or `false`; both spellings work. An
 unknown rule id or any other value stops the build with an `ArgumentError`:

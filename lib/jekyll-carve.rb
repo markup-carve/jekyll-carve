@@ -64,7 +64,6 @@ module Jekyll
         document = Rendering.current
         root = include_root
         include_page = !(root.nil? || document.nil? || document.path.to_s.empty?)
-        @unwarned_includes = 0
         html = render(content.to_s, document, include_page ? root : nil)
         lint(content.to_s, document, include_page ? root : nil) if lint_mode
         html
@@ -284,6 +283,9 @@ module Jekyll
         raise ArgumentError, "#{setting}: #{e.message.sub(/\Aoption \w+: /, '')}"
       end
 
+      # carve-lang's default cap on include warnings per page.
+      INCLUDE_WARNING_LIMIT = 100
+
       # Check the 0.2 API as well as the declared dependency range.
       def require_carve_02!
         return if ::Carve.respond_to?(:call)
@@ -439,10 +441,12 @@ module Jekyll
         @lint_findings += hidden_by_limit(page, reported, findings) if root
       end
 
-      # 1 when rules turned off filled the engine's include warning limit, so a
-      # finding past it was never reported; strict cannot call that page clean.
+      # 1 when rules turned off dropped findings and the lint pass reached the
+      # engine's include warning cap: a finding past the cap may be hidden, and
+      # carve-lang 0.2.3 lint reports no suppressed count, so strict fails closed.
       def hidden_by_limit(page, reported, findings)
-        return 0 if findings.size == reported.size || !@unwarned_includes.to_i.positive?
+        return 0 if findings.size == reported.size
+        return 0 if reported.count { |finding| finding[:code].to_s.start_with?("include-") } < INCLUDE_WARNING_LIMIT
 
         Jekyll.logger.warn "Carve lint:",
                            "#{page}: include warnings past the engine limit may hide findings; strict counts them"
@@ -480,12 +484,6 @@ module Jekyll
           Jekyll.logger.warn "Carve:", "#{where}: #{warning[:code]}: #{warning[:message]}"
         end
         suppressed = result[:suppressedWarnings].to_i
-        # Each unread directive warns at least once; fewer include warnings
-        # than unread directives means the engine cap dropped some.
-        unread = Array(result[:dependencies]).count { |dependency| !dependency[:read] }
-        @unwarned_includes = unread - Array(result[:warnings]).count do |warning|
-          warning[:code].to_s.start_with?("include-") && warning[:channel] == "parse"
-        end
         if suppressed.positive?
           Jekyll.logger.warn "Carve:",
                              "#{page}: #{suppressed} further include warnings suppressed"
