@@ -89,6 +89,27 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("with.html")).to include("fragment body")
   end
 
+  it "rebuilds a page once an edit ends its include cycle" do
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\nalpha\n\n{{ b.crv }}\n")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta\n\n{{ a.crv }}\n")
+    build({}, incremental: true)
+    build({}, incremental: true)
+    expect(output("a.html")).to include("alpha", "beta")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nomega\n")
+    later = Time.now + 60
+    File.utime(later, later, File.join(@dir, "src", "b.crv"))
+    build({}, incremental: true)
+    expect(output("b.html")).to include("omega")
+    expect(output("a.html")).to include("alpha", "omega")
+  end
+
+  it "survives a cycle a Liquid include closes after Carve rendered" do
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\n{{ b.crv }}\n")
+    write("b.crv", "---\n---\n\n{% include_relative a.crv %}\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
+  end
+
   it "still refuses an include that escapes the root" do
     File.write(File.join(@dir, "outside.crv"), "UNCONTAINED BODY\n")
     write("escape.crv", "---\nrender_with_liquid: false\n---\n\n{{ ../outside.crv }}\n")

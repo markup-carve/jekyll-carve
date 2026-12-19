@@ -124,10 +124,33 @@ module Jekyll
               "carve.lint: #{lint_findings} lint finding(s) under strict mode; see the warnings above"
       end
 
-      # Drop the strict-mode count, so each build is judged on its own.
+      # Drop the strict-mode count and the recorded include edges, so each
+      # build is judged on its own.
       def reset_lint
         @lint_findings = 0
         @lint_settings = nil
+        @dependency_edges = []
+      end
+
+      # Replace each registered edge that closes a cycle with a sentinel.
+      #
+      # A cyclic include reports its target as read, and a Liquid
+      # `include_relative` can close a cycle after this page rendered. Jekyll's
+      # `Regenerator#modified?` recurses forever over a cycle on the next
+      # incremental build. The sentinel names no file, so Jekyll always
+      # regenerates that page: a cycle costs a rebuild, never a stale page.
+      # Runs from the `:site, :post_render` hook, before the metadata is saved.
+      def break_dependency_cycles(regenerator)
+        metadata = regenerator.respond_to?(:metadata) ? regenerator.metadata : {}
+        dependency_edges.each do |page, target|
+          deps = metadata.dig(page, "deps")
+          next unless deps&.include?(target) && reaches?(metadata, target, page)
+
+          deps.delete(target)
+          sentinel = "#{target}#{CYCLE_SENTINEL}"
+          deps << sentinel unless deps.include?(sentinel)
+        end
+        @dependency_edges = []
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -292,6 +315,10 @@ module Jekyll
 
       # carve-lang's default cap on include warnings per page.
       INCLUDE_WARNING_LIMIT = 100
+
+      # Suffix of the dependency that stands in for an include edge closing a
+      # cycle; no file has this name. See #break_dependency_cycles.
+      CYCLE_SENTINEL = "#jekyll-carve-include-cycle"
 
       # Include notices on an expanded file, which the engine does not cap.
       UNCAPPED_INCLUDE_NOTICES = %w[
@@ -533,18 +560,17 @@ module Jekyll
         return unless regenerator.respond_to?(:add_dependency)
 
         page = source_path(document)
-        return if reaches?(regenerator, target, page)
-
         regenerator.add_dependency(page, target)
+        dependency_edges << [page, target]
       end
 
-      # Whether `from` already depends on `to` in the regenerator metadata.
-      #
-      # A cyclic include reports its target as read; recording that edge would
-      # make Jekyll's `Regenerator#modified?` recurse forever on the next
-      # incremental build.
-      def reaches?(regenerator, from, to)
-        metadata = regenerator.respond_to?(:metadata) ? regenerator.metadata : {}
+      # The page -> target edges registered since the last reset.
+      def dependency_edges
+        @dependency_edges ||= []
+      end
+
+      # Whether `from` depends on `to`, directly or not, in the metadata.
+      def reaches?(metadata, from, to)
         seen = Set.new
         pending = [from]
         while (node = pending.pop)
@@ -743,9 +769,13 @@ Jekyll::Hooks.register :site, :after_reset do |site|
 end
 
 # `carve.lint: strict` fails here, after every page was linted and before any
-# output is written.
+# output is written. Include cycles are broken here too, once Liquid has
+# registered its own dependencies and before Jekyll saves the metadata.
 Jekyll::Hooks.register :site, :post_render do |site|
   Array(site.converters).each do |converter|
-    converter.check_lint! if converter.is_a?(Jekyll::Carve::Converter)
+    next unless converter.is_a?(Jekyll::Carve::Converter)
+
+    converter.break_dependency_cycles(site.regenerator)
+    converter.check_lint!
   end
 end
