@@ -130,6 +130,29 @@ RSpec.describe "carve.lint" do
     end
   end
 
+  describe "carve.lint_platforms" do
+    it "checks the platform rules for a named platform" do
+      carve["lint_platforms"] = ["github"]
+      converter.convert("See #333\n")
+      expect(warnings.join("\n")).to include("platform-issue-reference")
+    end
+
+    it "leaves the platform rules silent without one" do
+      converter.convert("See #333\n")
+      expect(warnings).to be_empty
+    end
+
+    it "refuses an unknown platform" do
+      carve["lint_platforms"] = ["bogus"]
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, "carve.lint_platforms: unknown platform bogus")
+    end
+
+    it "refuses a value that is not a list" do
+      carve["lint_platforms"] = "github"
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, /carve.lint_platforms: expected a list/)
+    end
+  end
+
   describe "with includes" do
     let(:carve) { { "lint" => true, "includes" => true } }
 
@@ -155,6 +178,13 @@ RSpec.describe "carve.lint" do
       body = (1..100).map { |i| "{{ m#{i}.crv }}\n\n" }.join + "{{ ../outside.crv }}\n"
       render("index.crv", "---\n---\n", body)
       expect { converter.check_lint! }.to raise_error(Jekyll::Errors::FatalException, /1 lint finding/)
+    end
+
+    it "passes strict when a rule turned off stays under the include warning limit" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      body = "{{ missing.crv }}\n\n" + ("``` =tex\nx\n```\n\n" * 101)
+      render("index.crv", "---\n---\n", body)
+      expect { converter.check_lint! }.not_to raise_error
     end
 
     it "rereads the rules after a reset" do

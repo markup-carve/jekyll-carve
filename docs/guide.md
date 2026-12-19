@@ -280,6 +280,25 @@ unknown rule id or any other value stops the build with an `ArgumentError`:
 carve.lint_rules: unknown rule no-such-rule
 ```
 
+### `carve.lint_platforms` - platform reference checks
+
+The platform rules `platform-issue-reference` and `platform-mention-token`
+check a page only for a named platform, such as a page that GitHub renders
+too. Name the platforms to turn them on:
+
+```yaml
+carve:
+  lint: true
+  lint_platforms: [github]
+```
+
+```
+Carve lint: index.crv:4:5: platform-issue-reference: ...
+```
+
+`lint_rules` can still turn either rule off. An unknown platform stops the
+build with `carve.lint_platforms: unknown platform <name>`.
+
 ## Usage
 
 Create a page with a `.crv` extension. It MUST begin with Jekyll

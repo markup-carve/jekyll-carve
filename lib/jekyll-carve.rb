@@ -64,7 +64,6 @@ module Jekyll
         document = Rendering.current
         root = include_root
         include_page = !(root.nil? || document.nil? || document.path.to_s.empty?)
-        @suppressed_includes = 0
         html = render(content.to_s, document, include_page ? root : nil)
         lint(content.to_s, document, include_page ? root : nil) if lint_mode
         html
@@ -96,6 +95,21 @@ module Jekyll
 
         @lint_rules = [Marshal.load(Marshal.dump(value)), parse_lint_rules(value)]
         @lint_rules[1]
+      end
+
+      # The platforms named under `carve.lint_platforms`, or nil.
+      #
+      # The engine's platform rules (`platform-issue-reference`,
+      # `platform-mention-token`) check a page only for a named platform.
+      def lint_platforms
+        value = carve_config["lint_platforms"]
+        return nil if value.nil? || value == []
+        unless value.is_a?(Array) && value.all?(String)
+          raise ArgumentError, "carve.lint_platforms: expected a list of platform names, got #{value.inspect}"
+        end
+
+        probe_lint("carve.lint_platforms", platforms: value)
+        value
       end
 
       # Lint findings counted under `carve.lint: strict` since the last reset.
@@ -230,7 +244,7 @@ module Jekyll
         return nil if value.empty?
 
         rules = value.to_h { |name, state| lint_rule_entry(name, state) }
-        check_lint_rules(rules)
+        probe_lint("carve.lint_rules", rules: rules)
         rules
       end
 
@@ -249,12 +263,15 @@ module Jekyll
         lint_rules&.fetch(code.to_s, nil) == "off"
       end
 
-      # Ask the engine about the map once, so a typo fails before any page.
-      def check_lint_rules(rules)
-        ::Carve.lint("", rules: rules)
+      # Ask the engine about a lint option, so a typo fails with the setting's name.
+      def probe_lint(setting, **options)
+        ::Carve.lint("", **options)
       rescue ::Carve::EngineError => e
-        raise ArgumentError, "carve.lint_rules: #{e.message.delete_prefix('option rules: ')}"
+        raise ArgumentError, "#{setting}: #{e.message.sub(/\Aoption \w+: /, '')}"
       end
+
+      # carve-lang's default cap on include warnings per page (max_warnings).
+      INCLUDE_WARNING_LIMIT = 100
 
       # Check the 0.2 API as well as the declared dependency range.
       def require_carve_02!
@@ -383,6 +400,7 @@ module Jekyll
         # 0.2 lint reads no extensions (C2-W-109).
         options = {}
         options[:rules] = lint_rules if lint_rules
+        options[:platforms] = lint_platforms if lint_platforms
         options.update(root: root, source_path: document.path) if root
         # The engine accepts parse-channel ids such as include-no-resolver in
         # `rules` but still reports them, so a rule turned off is dropped here.
@@ -412,7 +430,8 @@ module Jekyll
       # 1 when rules turned off filled the engine's include warning limit, so a
       # finding past it was never reported; strict cannot call that page clean.
       def hidden_by_limit(page, reported, findings)
-        return 0 unless findings.size < reported.size && @suppressed_includes.to_i.positive?
+        return 0 if findings.size == reported.size
+        return 0 if reported.count { |finding| finding[:code].to_s.start_with?("include-") } < INCLUDE_WARNING_LIMIT
 
         Jekyll.logger.warn "Carve lint:",
                            "#{page}: include warnings past the engine limit may hide findings; strict counts them"
@@ -449,7 +468,7 @@ module Jekyll
           where = origin && origin != page ? "#{page} (#{origin})" : page
           Jekyll.logger.warn "Carve:", "#{where}: #{warning[:code]}: #{warning[:message]}"
         end
-        suppressed = @suppressed_includes = result[:suppressedWarnings].to_i
+        suppressed = result[:suppressedWarnings].to_i
         if suppressed.positive?
           Jekyll.logger.warn "Carve:",
                              "#{page}: #{suppressed} further include warnings suppressed"
