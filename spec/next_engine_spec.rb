@@ -53,8 +53,15 @@ RSpec.describe "the engine release after carve-lang 0.1.13" do
       expect(warnings).to be_empty
     end
 
-    it "reports mixed heading markers" do
+    # carve#8308 (carve-lang 0.2.3): the eight style rules are opt-in.
+    it "keeps the heading-marker-mixed style rule off by default" do
       converter.convert("= A\n\n# B\n")
+      expect(warnings).to be_empty
+    end
+
+    it "reports mixed heading markers once carve.lint_rules turns the rule on" do
+      on = Jekyll::Carve::Converter.new({ "carve" => { "lint" => true, "lint_rules" => ["heading-marker-mixed"] } })
+      on.convert("= A\n\n# B\n")
       expect(warnings.join("\n")).to include("heading-marker-mixed")
     end
 
@@ -76,7 +83,7 @@ RSpec.describe "the engine release after carve-lang 0.1.13" do
 
     it "fails a strict build on a finding" do
       strict = Jekyll::Carve::Converter.new({ "carve" => { "lint" => "strict" } })
-      strict.convert("= A\n\n# B\n")
+      strict.convert("[x](#nope)\n")
       expect { strict.check_lint! }.to raise_error(Jekyll::Errors::FatalException)
     end
   end

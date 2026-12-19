@@ -18,6 +18,17 @@ bundle add jekyll-carve
 plugins: [jekyll-carve]
 ```
 
+Report lint findings as build warnings, with single rules turned on or off:
+
+```yaml
+carve:
+  lint: true
+  lint_rules:
+    heading-marker-mixed: on
+```
+
+Every setting is described in the [guide](docs/guide.md#configuration).
+
 ## Documentation
 
 - [Carve documentation](https://markup-carve.github.io/carve/)

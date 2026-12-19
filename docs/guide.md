@@ -234,11 +234,70 @@ as `include-not-found` are logged once, by the include pass, but count toward
 `include-no-resolver`.
 
 A newer engine can report findings an older one did not, so a site that passes
-`strict` today can fail after an engine upgrade. The engine reports a `---`
-thematic break as `thematic-break-spelling` (write `***`) and the glued
-alignment markers `|=<`, `|=~`, `|=>` as `deprecated-cell-alignment` (write
-`|={<}`, `|={~}`, `|={>}`). In Carve 0.2 a glued marker is cell text (U-056), and
-`caption-looking-paragraph` is on by default.
+`strict` today can fail after an engine upgrade. In Carve 0.2 a glued alignment
+marker is cell text (U-056), and `caption-looking-paragraph` is on by default.
+
+### `carve.lint_rules` - turning single lint rules on or off
+
+`carve.lint_rules` is the engine's `rules` map: a rule id set to `on` or `off`.
+A list of rule ids is shorthand for turning each one on.
+
+```yaml
+carve:
+  lint: true
+  lint_rules:
+    heading-marker-mixed: on
+    thematic-break-spelling: on
+    broken-fragment-link: off
+```
+
+```
+Carve lint: index.crv:4:1: heading-marker-mixed: This document mixes the two heading markers. carve fmt rewrites the hash to the equals sign.
+```
+
+Since carve-lang 0.2.3 the style rules are opt-in: `block-opener-overindented`,
+`fence-closer-indented`, `figure-group-single-panel`, `heading-marker-mixed`,
+`list-item-block-overindented`, `plus-attach`, `slash-emphasis-across-lines` and
+`table-column-arity` stay silent unless listed here. So do the 0.1 migration
+notices, such as `thematic-break-spelling` for a `---` line (write `***`) and
+`deprecated-cell-alignment` for the glued markers `|=<`, `|=~`, `|=>` (write
+`|={<}`, `|={~}`, `|={>}`). On carve-lang 0.2.1 and 0.2.2 `heading-marker-mixed`
+and the other style rules are on by default; set them to `off` to match.
+
+The setting takes effect only with `carve.lint` on, and then applies to
+included files too. A rule set to `off` is also dropped where the engine
+reports it outside the lint pass, such as `include-no-resolver` and the include
+warnings described under `carve.includes`, so it neither logs nor counts toward
+`strict`. The "further include warnings suppressed" line names no rule, so it
+is still logged. When rules turned off drop findings from a page whose lint
+pass reached the engine's cap of 100 include warnings, a finding past the cap
+may never have been reported, so `strict` counts one finding for that page.
+
+YAML reads a bare `on` or `off` as `true` or `false`; both spellings work. An
+unknown rule id or any other value stops the build with an `ArgumentError`:
+
+```
+carve.lint_rules: unknown rule no-such-rule
+```
+
+### `carve.lint_platforms` - platform reference checks
+
+The platform rules `platform-issue-reference` and `platform-mention-token`
+check a page only for a named platform, such as a page that GitHub renders
+too. Name the platforms to turn them on:
+
+```yaml
+carve:
+  lint: true
+  lint_platforms: [github]
+```
+
+```
+Carve lint: index.crv:4:5: platform-issue-reference: ...
+```
+
+`lint_rules` can still turn either rule off. An unknown platform stops the
+build with `carve.lint_platforms: unknown platform <name>`.
 
 ## Usage
 

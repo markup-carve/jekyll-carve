@@ -72,6 +72,92 @@ RSpec.describe "carve.lint" do
     expect { converter.convert("x\n") }.to raise_error(ArgumentError, /carve.lint/)
   end
 
+  describe "carve.lint_rules" do
+    it "turns a style rule on by mapping" do
+      carve["lint_rules"] = { "heading-marker-mixed" => "on" }
+      converter.convert("= A\n\n# B\n")
+      expect(warnings).to eq([
+        "Carve lint: (no page):1:1: heading-marker-mixed: " \
+        "This document mixes the two heading markers. carve fmt rewrites the hash to the equals sign.",
+      ])
+    end
+
+    it "reads a YAML boolean as on or off" do
+      carve["lint_rules"] = { "heading-marker-mixed" => true, "broken-fragment-link" => false }
+      converter.convert("= A\n\n# B\n\n[x](#nope)\n")
+      expect(warnings.join("\n")).to include("heading-marker-mixed")
+      expect(warnings.join("\n")).not_to include("broken-fragment-link")
+    end
+
+    it "turns each rule of a list on" do
+      carve["lint_rules"] = %w[heading-marker-mixed thematic-break-spelling]
+      converter.convert("= A\n\n# B\n\n---\n")
+      expect(warnings.join("\n")).to include("heading-marker-mixed").and include("thematic-break-spelling")
+    end
+
+    it "turns a default rule off" do
+      carve["lint_rules"] = { "broken-fragment-link" => "off" }
+      converter.convert("[x](#nope)\n")
+      expect(warnings).to be_empty
+    end
+
+    it "does not count a rule turned off under strict" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-no-resolver" => "off" })
+      converter.convert("{{ part.crv }}\n")
+      expect(warnings).to be_empty
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
+    it "is ignored while lint is off" do
+      carve.update("lint" => false, "lint_rules" => { "no-such-rule" => "on" })
+      expect { converter.convert("= A\n\n# B\n") }.not_to raise_error
+      expect(warnings).to be_empty
+    end
+
+    it "refuses an unknown rule id" do
+      carve["lint_rules"] = { "no-such-rule" => "on" }
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, "carve.lint_rules: unknown rule no-such-rule")
+    end
+
+    it "refuses a state other than on or off" do
+      carve["lint_rules"] = { "heading-marker-mixed" => "error" }
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, /carve.lint_rules: "heading-marker-mixed": expected on or off/)
+    end
+
+    it "is checked at the end of a build that converted no page" do
+      carve["lint_rules"] = ["no-such-rule"]
+      expect { converter.check_lint! }.to raise_error(ArgumentError, /unknown rule no-such-rule/)
+    end
+
+    it "refuses a value of another shape" do
+      carve["lint_rules"] = "heading-marker-mixed"
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, /expected a mapping of rule ids/)
+    end
+  end
+
+  describe "carve.lint_platforms" do
+    it "checks the platform rules for a named platform" do
+      carve["lint_platforms"] = ["github"]
+      converter.convert("See #333\n")
+      expect(warnings.join("\n")).to include("platform-issue-reference")
+    end
+
+    it "leaves the platform rules silent without one" do
+      converter.convert("See #333\n")
+      expect(warnings).to be_empty
+    end
+
+    it "refuses an unknown platform" do
+      carve["lint_platforms"] = ["bogus"]
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, "carve.lint_platforms: unknown platform bogus")
+    end
+
+    it "refuses a value that is not a list" do
+      carve["lint_platforms"] = "github"
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, /carve.lint_platforms: expected a list/)
+    end
+  end
+
   describe "with includes" do
     let(:carve) { { "lint" => true, "includes" => true } }
 
@@ -84,6 +170,77 @@ RSpec.describe "carve.lint" do
     it "does not log an include warning twice" do
       render("index.crv", "---\n---\n", "{{ missing.crv }}\n")
       expect(warnings.grep(/include-not-found/).size).to eq(1) # C2-N-061
+    end
+
+    it "logs a lint-channel include finding the include pass does not" do
+      render("index.crv", "---\n---\n", "{.x}\n{{ missing.crv }}\n")
+      expect(warnings.grep(/include-attributes-unused/).size).to eq(1)
+      expect(warnings.grep(/include-not-found/).size).to eq(1)
+    end
+
+    it "logs an enabled include finding the include pass dropped at its cap" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      write("part.crv", "{{ missing.crv }}\n")
+      render("index.crv", "---\n---\n", ("{{ part.crv }}\n\n" * 101) + "{{ ../outside.crv }}\n")
+      expect(warnings.grep(/include-outside-root/).size).to eq(1)
+    end
+
+    it "silences an include warning turned off" do
+      carve["lint_rules"] = { "include-not-found" => "off" }
+      render("index.crv", "---\n---\n", "{{ missing.crv }}\n")
+      expect(warnings).to be_empty
+    end
+
+    it "fails strict when rules turned off fill the include warning limit" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      body = (1..100).map { |i| "{{ m#{i}.crv }}\n\n" }.join + "{{ ../outside.crv }}\n"
+      render("index.crv", "---\n---\n", body)
+      expect { converter.check_lint! }.to raise_error(Jekyll::Errors::FatalException, /1 lint finding/)
+    end
+
+    it "fails strict when a cycle hides past the include warning limit" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      body = (1..100).map { |i| "{{ m#{i}.crv }}\n\n" }.join + "{{ index.crv }}\n"
+      render("index.crv", "---\n---\n", body)
+      expect { converter.check_lint! }.to raise_error(Jekyll::Errors::FatalException, /1 lint finding/)
+    end
+
+    it "passes strict when an uncapped include notice passes the limit" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-heading-clamp" => "off" })
+      write("part.crv", "###### h\n\n" * 101)
+      render("index.crv", "---\n---\n", "{{ part.crv @shift:1 }}\n")
+      expect(warnings).to be_empty
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
+    it "passes strict when lint deduplicates repeated include warnings" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      write("part.crv", "{{ missing.crv }}\n")
+      render("index.crv", "---\n---\n", "{{ part.crv }}\n\n" * 101)
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
+    it "passes strict when a rule turned off stays under the include warning limit" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      body = "{{ missing.crv }}\n\n" + ("``` =tex\nx\n```\n\n" * 101)
+      render("index.crv", "---\n---\n", body)
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
+    it "rereads the rules after a reset" do
+      carve["lint_rules"] = { "broken-fragment-link" => false }
+      converter.convert("[x](#nope)\n")
+      carve["lint_rules"]["broken-fragment-link"] = true
+      converter.reset_lint
+      converter.convert("[x](#nope)\n")
+      expect(warnings.grep(/broken-fragment-link/).size).to eq(1)
+    end
+
+    it "applies the rules to an included file" do
+      carve["lint_rules"] = { "heading-marker-mixed" => "on" }
+      write("part.crv", "= A\n\n# B\n")
+      render("index.crv", "---\n---\n", "{{ part.crv }}\n")
+      expect(warnings).to include(a_string_starting_with("Carve lint: index.crv (part.crv:1:1): heading-marker-mixed"))
     end
   end
 

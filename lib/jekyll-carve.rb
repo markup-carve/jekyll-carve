@@ -2,6 +2,7 @@
 
 require "json"
 require "pathname"
+require "set"
 
 require "jekyll"
 require "carve"
@@ -64,6 +65,7 @@ module Jekyll
         document = Rendering.current
         root = include_root
         include_page = !(root.nil? || document.nil? || document.path.to_s.empty?)
+        @logged_includes = Set.new
         html = render(content.to_s, document, include_page ? root : nil)
         lint(content.to_s, document, include_page ? root : nil) if lint_mode
         html
@@ -84,6 +86,23 @@ module Jekyll
         end
       end
 
+      # The engine's lint `rules` map from `carve.lint_rules`, or nil.
+      #
+      # A mapping of rule id to on/off, or a list of rule ids to turn on.
+      # YAML 1.1 reads a bare `on`/`off` as a boolean, so both spellings work.
+      # A probe lint turns an unknown rule id into one clear error up front.
+      def lint_rules
+        lint_setting("lint_rules") { |value| parse_lint_rules(value) }
+      end
+
+      # The platforms named under `carve.lint_platforms`, or nil.
+      #
+      # The engine's platform rules (`platform-issue-reference`,
+      # `platform-mention-token`) check a page only for a named platform.
+      def lint_platforms
+        lint_setting("lint_platforms") { |value| parse_lint_platforms(value) }
+      end
+
       # Lint findings counted under `carve.lint: strict` since the last reset.
       def lint_findings
         @lint_findings ||= 0
@@ -94,6 +113,11 @@ module Jekyll
       # Called from the `:site, :post_render` hook below, so every page is
       # linted and reported before the build stops.
       def check_lint!
+        # Validate the settings even when no Carve page was converted.
+        if lint_mode
+          lint_rules
+          lint_platforms
+        end
         return unless lint_mode == :strict && lint_findings.positive?
 
         raise Jekyll::Errors::FatalException,
@@ -103,6 +127,7 @@ module Jekyll
       # Drop the strict-mode count, so each build is judged on its own.
       def reset_lint
         @lint_findings = 0
+        @lint_settings = nil
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -201,6 +226,78 @@ module Jekyll
       end
 
       private
+
+      # `carve.lint_rules` read into a Hash of rule id => "on"/"off", or nil.
+      def parse_lint_rules(value)
+        return nil if value.nil?
+
+        value = value.to_h { |name| [name, "on"] } if value.is_a?(Array) && value.all?(String)
+        unless value.is_a?(Hash)
+          raise ArgumentError,
+                "carve.lint_rules: expected a mapping of rule ids to on or off, or a list of rule ids, " \
+                "got #{value.inspect}"
+        end
+        return nil if value.empty?
+
+        rules = value.to_h { |name, state| lint_rule_entry(name, state) }
+        probe_lint("carve.lint_rules", rules: rules)
+        rules
+      end
+
+      # One `carve.lint_rules` entry as [rule id, "on" or "off"].
+      def lint_rule_entry(name, state)
+        state = state ? "on" : "off" if [true, false].include?(state)
+        unless name.is_a?(String) && %w[on off].include?(state)
+          raise ArgumentError, "carve.lint_rules: #{name.inspect}: expected on or off, got #{state.inspect}"
+        end
+
+        [name, state]
+      end
+
+      # `carve.lint_platforms` checked against the engine, or nil.
+      def parse_lint_platforms(value)
+        return nil if value.nil? || value == []
+        unless value.is_a?(Array) && value.all?(String)
+          raise ArgumentError, "carve.lint_platforms: expected a list of platform names, got #{value.inspect}"
+        end
+
+        probe_lint("carve.lint_platforms", platforms: value)
+        value
+      end
+
+      # A parsed `carve.<key>` lint setting, parsed and probed once per value.
+      # The cache keeps a copy, so a setting changed in place is read again.
+      def lint_setting(key)
+        @lint_settings ||= {}
+        value = carve_config[key]
+        cached = @lint_settings[key]
+        return cached[1] if cached && cached[0] == value
+
+        parsed = yield value
+        @lint_settings[key] = [Marshal.load(Marshal.dump(value)), parsed]
+        parsed
+      end
+
+      # Whether `carve.lint_rules` turns this rule id off.
+      def lint_rule_off?(code)
+        lint_rules&.fetch(code.to_s, nil) == "off"
+      end
+
+      # Ask the engine about a lint option, so a typo fails with the setting's name.
+      def probe_lint(setting, **options)
+        ::Carve.lint("", **options)
+      rescue ::Carve::EngineError => e
+        raise ArgumentError, "#{setting}: #{e.message.sub(/\Aoption \w+: /, '')}"
+      end
+
+      # carve-lang's default cap on include warnings per page.
+      INCLUDE_WARNING_LIMIT = 100
+
+      # Include notices on an expanded file, which the engine does not cap.
+      UNCAPPED_INCLUDE_NOTICES = %w[
+        include-attributes-unused include-expanded-roundtrip include-footnote-rename
+        include-heading-clamp include-id-rename include-lines-table-rows-hint
+      ].freeze
 
       # Check the 0.2 API as well as the declared dependency range.
       def require_carve_02!
@@ -328,12 +425,17 @@ module Jekyll
         page = "(no page)" if page.nil? || page.empty?
         # 0.2 lint reads no extensions (C2-W-109).
         options = {}
+        options[:rules] = lint_rules if lint_rules
+        options[:platforms] = lint_platforms if lint_platforms
         options.update(root: root, source_path: document.path) if root
-        findings = ::Carve.lint(content, **options)
+        # The engine accepts parse-channel ids such as include-no-resolver in
+        # `rules` but still reports them, so a rule turned off is dropped here.
+        reported = ::Carve.lint(content, **options)
+        findings = reported.reject { |finding| lint_rule_off?(finding[:code]) }
         offset = front_matter_lines(document)
         own = root && Pathname.new(document.path.to_s).relative_path_from(Pathname.new(root)).to_s
         findings.each do |finding|
-          next if root && finding[:code].start_with?("include-")
+          next if root && @logged_includes.include?(include_key(finding))
 
           origin = finding[:file]
           origin = nil if origin == own
@@ -346,7 +448,33 @@ module Jekyll
                   end
           Jekyll.logger.warn "Carve lint:", "#{where}: #{finding[:code]}: #{finding[:message]}"
         end
-        @lint_findings = lint_findings + findings.size if lint_mode == :strict
+        return unless lint_mode == :strict
+
+        @lint_findings = lint_findings + findings.size
+        @lint_findings += hidden_by_limit(page, reported, findings) if root
+      end
+
+      # 1 when rules turned off dropped findings and the lint pass reached the
+      # engine's include warning cap: a finding past the cap may be hidden, and
+      # carve-lang 0.2.3 lint reports no suppressed count, so strict fails closed.
+      def hidden_by_limit(page, reported, findings)
+        return 0 if findings.size == reported.size
+        return 0 if reported.count { |finding| capped_include?(finding[:code].to_s) } < INCLUDE_WARNING_LIMIT
+
+        Jekyll.logger.warn "Carve lint:",
+                           "#{page}: include warnings past the engine limit may hide findings; strict counts them"
+        1
+      end
+
+      # What identifies one include warning across the render and lint passes.
+      def include_key(warning)
+        [warning[:code].to_s, warning[:file], warning.dig(:range, :startOffset)]
+      end
+
+      # Whether the engine's include warning cap covers this code: include
+      # failures do, the notices about an included file that did expand do not.
+      def capped_include?(code)
+        code.start_with?("include-") && !UNCAPPED_INCLUDE_NOTICES.include?(code)
       end
 
       # A 1-based line and character column for a UTF-8 byte offset in text.
@@ -373,7 +501,9 @@ module Jekyll
         page = document.relative_path || document.path
         Array(result[:warnings]).each do |warning|
           next unless warning[:code].to_s.start_with?("include-") && warning[:channel] == "parse"
+          next if lint_mode && lint_rule_off?(warning[:code])
 
+          @logged_includes << include_key(warning)
           origin = warning[:file]
           where = origin && origin != page ? "#{page} (#{origin})" : page
           Jekyll.logger.warn "Carve:", "#{where}: #{warning[:code]}: #{warning[:message]}"
