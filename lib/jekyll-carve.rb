@@ -64,7 +64,7 @@ module Jekyll
         require_carve_02!
         document = Rendering.current
         root = include_root
-        include_page = !(root.nil? || document.nil? || document.path.to_s.empty?)
+        include_page = !(root.nil? || source_path(document).nil?)
         @logged_includes = Set.new
         html = render(content.to_s, document, include_page ? root : nil)
         lint(content.to_s, document, include_page ? root : nil) if lint_mode
@@ -398,7 +398,7 @@ module Jekyll
         begin
           result = ::Carve.to_html_with_includes(content,
                                                  root: root,
-                                                 source_path: document.path,
+                                                 source_path: source_path(document),
                                                  extensions: extensions,
                                                  renderers: engine_renderers(extensions),
                                                  symbols: carve_symbols,
@@ -427,13 +427,13 @@ module Jekyll
         options = {}
         options[:rules] = lint_rules if lint_rules
         options[:platforms] = lint_platforms if lint_platforms
-        options.update(root: root, source_path: document.path) if root
+        options.update(root: root, source_path: source_path(document)) if root
         # The engine accepts parse-channel ids such as include-no-resolver in
         # `rules` but still reports them, so a rule turned off is dropped here.
         reported = ::Carve.lint(content, **options)
         findings = reported.reject { |finding| lint_rule_off?(finding[:code]) }
         offset = front_matter_lines(document)
-        own = root && Pathname.new(document.path.to_s).relative_path_from(Pathname.new(root)).to_s
+        own = root && Pathname.new(source_path(document)).relative_path_from(Pathname.new(root)).to_s
         findings.each do |finding|
           next if root && @logged_includes.include?(include_key(finding))
 
@@ -486,8 +486,8 @@ module Jekyll
       # Lines of YAML front matter above the body, so a finding names the line
       # in the file. Jekyll strips the front matter before `convert` sees it.
       def front_matter_lines(document)
-        path = document&.path.to_s
-        return 0 if path.empty? || !File.file?(path)
+        path = source_path(document)
+        return 0 if path.nil? || !File.file?(path)
 
         match = Jekyll::Document::YAML_FRONT_MATTER_REGEXP.match(File.read(path, encoding: "bom|utf-8"))
         match ? match[0].count("\n") : 0
@@ -532,7 +532,20 @@ module Jekyll
         regenerator = document.site&.regenerator
         return unless regenerator.respond_to?(:add_dependency)
 
-        regenerator.add_dependency(document.path, target)
+        regenerator.add_dependency(source_path(document), target)
+      end
+
+      # The page's source file as an absolute path, or nil when there is none.
+      #
+      # `Jekyll::Page#path` is relative to the site source while
+      # `Jekyll::Document#path` is absolute; the engine needs an absolute one.
+      def source_path(document)
+        path = document&.path.to_s
+        return nil if path.empty?
+        return path if Pathname.new(path).absolute?
+
+        site = document.respond_to?(:site) ? document.site : nil
+        site.respond_to?(:in_source_dir) ? site.in_source_dir(path) : File.expand_path(path, site_source)
       end
 
       # The `carve` table from _config.yml, or an empty Hash.

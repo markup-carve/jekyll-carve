@@ -173,6 +173,10 @@ carve:
   include_root: /srv/shared/fragments
 ```
 
+Jekyll runs Liquid over a page with front matter before Carve sees it, and
+Liquid reads `{{ path }}` as an output tag. Set `render_with_liquid: false` in
+the front matter of a page that uses includes.
+
 `carve.include_root` must be an **absolute** path. A relative one is refused
 rather than resolved, because resolving it lands on whatever directory the build
 ran from, which is not a root anyone chose. The page being rendered has to sit
