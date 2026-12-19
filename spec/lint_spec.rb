@@ -72,6 +72,64 @@ RSpec.describe "carve.lint" do
     expect { converter.convert("x\n") }.to raise_error(ArgumentError, /carve.lint/)
   end
 
+  describe "carve.lint_rules" do
+    it "turns a style rule on by mapping" do
+      carve["lint_rules"] = { "heading-marker-mixed" => "on" }
+      converter.convert("= A\n\n# B\n")
+      expect(warnings).to eq([
+        "Carve lint: (no page):1:1: heading-marker-mixed: " \
+        "This document mixes the two heading markers. carve fmt rewrites the hash to the equals sign.",
+      ])
+    end
+
+    it "reads a YAML boolean as on or off" do
+      carve["lint_rules"] = { "heading-marker-mixed" => true, "broken-fragment-link" => false }
+      converter.convert("= A\n\n# B\n\n[x](#nope)\n")
+      expect(warnings.join("\n")).to include("heading-marker-mixed")
+      expect(warnings.join("\n")).not_to include("broken-fragment-link")
+    end
+
+    it "turns each rule of a list on" do
+      carve["lint_rules"] = %w[heading-marker-mixed thematic-break-spelling]
+      converter.convert("= A\n\n# B\n\n---\n")
+      expect(warnings.join("\n")).to include("heading-marker-mixed").and include("thematic-break-spelling")
+    end
+
+    it "turns a default rule off" do
+      carve["lint_rules"] = { "broken-fragment-link" => "off" }
+      converter.convert("[x](#nope)\n")
+      expect(warnings).to be_empty
+    end
+
+    it "does not count a rule turned off under strict" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-no-resolver" => "off" })
+      converter.convert("{{ part.crv }}\n")
+      expect(warnings).to be_empty
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
+    it "is ignored while lint is off" do
+      carve.update("lint" => false, "lint_rules" => { "no-such-rule" => "on" })
+      expect { converter.convert("= A\n\n# B\n") }.not_to raise_error
+      expect(warnings).to be_empty
+    end
+
+    it "refuses an unknown rule id" do
+      carve["lint_rules"] = { "no-such-rule" => "on" }
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, "carve.lint_rules: unknown rule no-such-rule")
+    end
+
+    it "refuses a state other than on or off" do
+      carve["lint_rules"] = { "heading-marker-mixed" => "error" }
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, /carve.lint_rules: "heading-marker-mixed": expected on or off/)
+    end
+
+    it "refuses a value of another shape" do
+      carve["lint_rules"] = "heading-marker-mixed"
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, /expected a mapping of rule ids/)
+    end
+  end
+
   describe "with includes" do
     let(:carve) { { "lint" => true, "includes" => true } }
 
@@ -84,6 +142,19 @@ RSpec.describe "carve.lint" do
     it "does not log an include warning twice" do
       render("index.crv", "---\n---\n", "{{ missing.crv }}\n")
       expect(warnings.grep(/include-not-found/).size).to eq(1) # C2-N-061
+    end
+
+    it "silences an include warning turned off" do
+      carve["lint_rules"] = { "include-not-found" => "off" }
+      render("index.crv", "---\n---\n", "{{ missing.crv }}\n")
+      expect(warnings).to be_empty
+    end
+
+    it "applies the rules to an included file" do
+      carve["lint_rules"] = { "heading-marker-mixed" => "on" }
+      write("part.crv", "= A\n\n# B\n")
+      render("index.crv", "---\n---\n", "{{ part.crv }}\n")
+      expect(warnings).to include(a_string_starting_with("Carve lint: index.crv (part.crv:1:1): heading-marker-mixed"))
     end
   end
 
