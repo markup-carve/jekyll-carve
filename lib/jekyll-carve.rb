@@ -84,6 +84,19 @@ module Jekyll
         end
       end
 
+      # The engine's lint `rules` map from `carve.lint_rules`, or nil.
+      #
+      # A mapping of rule id to on/off, or a list of rule ids to turn on.
+      # YAML 1.1 reads a bare `on`/`off` as a boolean, so both spellings work.
+      # A probe lint turns an unknown rule id into one clear error up front.
+      def lint_rules
+        value = carve_config["lint_rules"]
+        return @lint_rules[1] if @lint_rules && @lint_rules[0].equal?(value)
+
+        @lint_rules = [value, parse_lint_rules(value)]
+        @lint_rules[1]
+      end
+
       # Lint findings counted under `carve.lint: strict` since the last reset.
       def lint_findings
         @lint_findings ||= 0
@@ -201,6 +214,45 @@ module Jekyll
       end
 
       private
+
+      # `carve.lint_rules` read into a Hash of rule id => "on"/"off", or nil.
+      def parse_lint_rules(value)
+        return nil if value.nil?
+
+        value = value.to_h { |name| [name, "on"] } if value.is_a?(Array) && value.all?(String)
+        unless value.is_a?(Hash)
+          raise ArgumentError,
+                "carve.lint_rules: expected a mapping of rule ids to on or off, or a list of rule ids, " \
+                "got #{value.inspect}"
+        end
+        return nil if value.empty?
+
+        rules = value.to_h { |name, state| lint_rule_entry(name, state) }
+        check_lint_rules(rules)
+        rules
+      end
+
+      # One `carve.lint_rules` entry as [rule id, "on" or "off"].
+      def lint_rule_entry(name, state)
+        state = state ? "on" : "off" if [true, false].include?(state)
+        unless name.is_a?(String) && %w[on off].include?(state)
+          raise ArgumentError, "carve.lint_rules: #{name.inspect}: expected on or off, got #{state.inspect}"
+        end
+
+        [name, state]
+      end
+
+      # Whether `carve.lint_rules` turns this rule id off.
+      def lint_rule_off?(code)
+        lint_rules&.fetch(code.to_s, nil) == "off"
+      end
+
+      # Ask the engine about the map once, so a typo fails before any page.
+      def check_lint_rules(rules)
+        ::Carve.lint("", rules: rules)
+      rescue ::Carve::EngineError => e
+        raise ArgumentError, "carve.lint_rules: #{e.message.delete_prefix('option rules: ')}"
+      end
 
       # Check the 0.2 API as well as the declared dependency range.
       def require_carve_02!
@@ -328,8 +380,11 @@ module Jekyll
         page = "(no page)" if page.nil? || page.empty?
         # 0.2 lint reads no extensions (C2-W-109).
         options = {}
+        options[:rules] = lint_rules if lint_rules
         options.update(root: root, source_path: document.path) if root
-        findings = ::Carve.lint(content, **options)
+        # The engine accepts parse-channel ids such as include-no-resolver in
+        # `rules` but still reports them, so a rule turned off is dropped here.
+        findings = ::Carve.lint(content, **options).reject { |finding| lint_rule_off?(finding[:code]) }
         offset = front_matter_lines(document)
         own = root && Pathname.new(document.path.to_s).relative_path_from(Pathname.new(root)).to_s
         findings.each do |finding|
@@ -373,6 +428,7 @@ module Jekyll
         page = document.relative_path || document.path
         Array(result[:warnings]).each do |warning|
           next unless warning[:code].to_s.start_with?("include-") && warning[:channel] == "parse"
+          next if lint_mode && lint_rule_off?(warning[:code])
 
           origin = warning[:file]
           where = origin && origin != page ? "#{page} (#{origin})" : page
