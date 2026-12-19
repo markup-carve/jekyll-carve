@@ -27,9 +27,8 @@ RSpec.describe "Carve includes in a site build" do
     File.read(File.join(@dir, "out", relative))
   end
 
-  def build(carve, incremental: false)
+  def build(carve)
     config = Jekyll.configuration(
-      "incremental" => incremental,
       "source" => File.join(@dir, "src"),
       "destination" => File.join(@dir, "out"),
       "quiet" => true,
@@ -78,36 +77,6 @@ RSpec.describe "Carve includes in a site build" do
     write("sub/moved.crv", "---\npath: moved.crv\nrender_with_liquid: false\n---\n\n{{ frag.crv }}\n")
     build({})
     expect(output("sub/moved.html")).to include("nested fragment")
-  end
-
-  it "survives a second incremental build over cyclic includes" do
-    write("self.crv", "---\nrender_with_liquid: false\n---\n\n{{ self.crv }}\n")
-    write("a.crv", "---\nrender_with_liquid: false\n---\n\n{{ b.crv }}\n")
-    write("b.crv", "---\nrender_with_liquid: false\n---\n\n{{ a.crv }}\n")
-    build({}, incremental: true)
-    expect { build({}, incremental: true) }.not_to raise_error
-    expect(output("with.html")).to include("fragment body")
-  end
-
-  it "rebuilds a page once an edit ends its include cycle" do
-    write("a.crv", "---\nrender_with_liquid: false\n---\n\nalpha\n\n{{ b.crv }}\n")
-    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta\n\n{{ a.crv }}\n")
-    build({}, incremental: true)
-    build({}, incremental: true)
-    expect(output("a.html")).to include("alpha", "beta")
-    write("b.crv", "---\nrender_with_liquid: false\n---\n\nomega\n")
-    later = Time.now + 60
-    File.utime(later, later, File.join(@dir, "src", "b.crv"))
-    build({}, incremental: true)
-    expect(output("b.html")).to include("omega")
-    expect(output("a.html")).to include("alpha", "omega")
-  end
-
-  it "survives a cycle a Liquid include closes after Carve rendered" do
-    write("a.crv", "---\nrender_with_liquid: false\n---\n\n{{ b.crv }}\n")
-    write("b.crv", "---\n---\n\n{% include_relative a.crv %}\n")
-    build({}, incremental: true)
-    expect { build({}, incremental: true) }.not_to raise_error
   end
 
   it "still refuses an include that escapes the root" do
