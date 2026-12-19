@@ -150,6 +150,22 @@ RSpec.describe "carve.lint" do
       expect(warnings).to be_empty
     end
 
+    it "fails strict when rules turned off fill the include warning limit" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      body = (1..100).map { |i| "{{ m#{i}.crv }}\n\n" }.join + "{{ ../outside.crv }}\n"
+      render("index.crv", "---\n---\n", body)
+      expect { converter.check_lint! }.to raise_error(Jekyll::Errors::FatalException, /1 lint finding/)
+    end
+
+    it "rereads the rules after a reset" do
+      carve["lint_rules"] = { "broken-fragment-link" => false }
+      converter.convert("[x](#nope)\n")
+      carve["lint_rules"]["broken-fragment-link"] = true
+      converter.reset_lint
+      converter.convert("[x](#nope)\n")
+      expect(warnings.grep(/broken-fragment-link/).size).to eq(1)
+    end
+
     it "applies the rules to an included file" do
       carve["lint_rules"] = { "heading-marker-mixed" => "on" }
       write("part.crv", "= A\n\n# B\n")

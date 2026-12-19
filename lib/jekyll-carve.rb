@@ -64,6 +64,7 @@ module Jekyll
         document = Rendering.current
         root = include_root
         include_page = !(root.nil? || document.nil? || document.path.to_s.empty?)
+        @suppressed_includes = 0
         html = render(content.to_s, document, include_page ? root : nil)
         lint(content.to_s, document, include_page ? root : nil) if lint_mode
         html
@@ -91,9 +92,9 @@ module Jekyll
       # A probe lint turns an unknown rule id into one clear error up front.
       def lint_rules
         value = carve_config["lint_rules"]
-        return @lint_rules[1] if @lint_rules && @lint_rules[0].equal?(value)
+        return @lint_rules[1] if @lint_rules && @lint_rules[0] == value
 
-        @lint_rules = [value, parse_lint_rules(value)]
+        @lint_rules = [Marshal.load(Marshal.dump(value)), parse_lint_rules(value)]
         @lint_rules[1]
       end
 
@@ -116,6 +117,7 @@ module Jekyll
       # Drop the strict-mode count, so each build is judged on its own.
       def reset_lint
         @lint_findings = 0
+        @lint_rules = nil
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -384,7 +386,8 @@ module Jekyll
         options.update(root: root, source_path: document.path) if root
         # The engine accepts parse-channel ids such as include-no-resolver in
         # `rules` but still reports them, so a rule turned off is dropped here.
-        findings = ::Carve.lint(content, **options).reject { |finding| lint_rule_off?(finding[:code]) }
+        reported = ::Carve.lint(content, **options)
+        findings = reported.reject { |finding| lint_rule_off?(finding[:code]) }
         offset = front_matter_lines(document)
         own = root && Pathname.new(document.path.to_s).relative_path_from(Pathname.new(root)).to_s
         findings.each do |finding|
@@ -401,7 +404,19 @@ module Jekyll
                   end
           Jekyll.logger.warn "Carve lint:", "#{where}: #{finding[:code]}: #{finding[:message]}"
         end
-        @lint_findings = lint_findings + findings.size if lint_mode == :strict
+        return unless lint_mode == :strict
+
+        @lint_findings = lint_findings + findings.size + hidden_by_limit(page, reported, findings)
+      end
+
+      # 1 when rules turned off filled the engine's include warning limit, so a
+      # finding past it was never reported; strict cannot call that page clean.
+      def hidden_by_limit(page, reported, findings)
+        return 0 unless findings.size < reported.size && @suppressed_includes.to_i.positive?
+
+        Jekyll.logger.warn "Carve lint:",
+                           "#{page}: include warnings past the engine limit may hide findings; strict counts them"
+        1
       end
 
       # A 1-based line and character column for a UTF-8 byte offset in text.
@@ -434,7 +449,7 @@ module Jekyll
           where = origin && origin != page ? "#{page} (#{origin})" : page
           Jekyll.logger.warn "Carve:", "#{where}: #{warning[:code]}: #{warning[:message]}"
         end
-        suppressed = result[:suppressedWarnings].to_i
+        suppressed = @suppressed_includes = result[:suppressedWarnings].to_i
         if suppressed.positive?
           Jekyll.logger.warn "Carve:",
                              "#{page}: #{suppressed} further include warnings suppressed"
