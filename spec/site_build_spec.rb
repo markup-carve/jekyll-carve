@@ -27,8 +27,9 @@ RSpec.describe "Carve includes in a site build" do
     File.read(File.join(@dir, "out", relative))
   end
 
-  def build(carve)
+  def build(carve, incremental: false)
     config = Jekyll.configuration(
+      "incremental" => incremental,
       "source" => File.join(@dir, "src"),
       "destination" => File.join(@dir, "out"),
       "quiet" => true,
@@ -58,7 +59,7 @@ RSpec.describe "Carve includes in a site build" do
   end
 
   it "lints the same pages with includes on" do
-    expect { build("lint" => "strict") }.not_to raise_error
+    expect { build({ "lint" => "strict" }) }.not_to raise_error
     expect(output("sub/page.html")).to include("nested fragment")
   end
 
@@ -66,11 +67,26 @@ RSpec.describe "Carve includes in a site build" do
     warnings = []
     allow(Jekyll.logger).to receive(:warn) { |topic, message| warnings << "#{topic} #{message}" }
     write("sub/lint.crv", "---\ntitle: T\n---\n\nText.\n\n[x](#nope)\n")
-    build("lint" => true)
+    build({ "lint" => true })
     expect(warnings.grep(/broken-fragment-link/)).to eq([
       "Carve lint: sub/lint.crv:7:1: broken-fragment-link: " \
       "Link to \"#nope\" matches no id in this document, so the link goes nowhere.",
     ])
+  end
+
+  it "resolves a page by its file, not a front matter path" do
+    write("sub/moved.crv", "---\npath: moved.crv\nrender_with_liquid: false\n---\n\n{{ frag.crv }}\n")
+    build({})
+    expect(output("sub/moved.html")).to include("nested fragment")
+  end
+
+  it "survives a second incremental build over cyclic includes" do
+    write("self.crv", "---\nrender_with_liquid: false\n---\n\n{{ self.crv }}\n")
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\n{{ b.crv }}\n")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\n{{ a.crv }}\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
+    expect(output("with.html")).to include("fragment body")
   end
 
   it "still refuses an include that escapes the root" do

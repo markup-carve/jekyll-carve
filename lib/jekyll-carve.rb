@@ -532,15 +532,37 @@ module Jekyll
         regenerator = document.site&.regenerator
         return unless regenerator.respond_to?(:add_dependency)
 
-        regenerator.add_dependency(source_path(document), target)
+        page = source_path(document)
+        return if reaches?(regenerator, target, page)
+
+        regenerator.add_dependency(page, target)
+      end
+
+      # Whether `from` already depends on `to` in the regenerator metadata.
+      #
+      # A cyclic include reports its target as read; recording that edge would
+      # make Jekyll's `Regenerator#modified?` recurse forever on the next
+      # incremental build.
+      def reaches?(regenerator, from, to)
+        metadata = regenerator.respond_to?(:metadata) ? regenerator.metadata : {}
+        seen = Set.new
+        pending = [from]
+        while (node = pending.pop)
+          return true if node == to
+          next unless seen.add?(node)
+
+          pending.concat(Array(metadata.dig(node, "deps")))
+        end
+        false
       end
 
       # The page's source file as an absolute path, or nil when there is none.
       #
-      # `Jekyll::Page#path` is relative to the site source while
-      # `Jekyll::Document#path` is absolute; the engine needs an absolute one.
+      # `Jekyll::Page#path` is relative to the site source, or the front matter
+      # `path` value, so a page goes by `relative_path` as Jekyll's regenerator
+      # does. `Jekyll::Document#path` is absolute; the engine needs that.
       def source_path(document)
-        path = document&.path.to_s
+        path = (document.is_a?(Jekyll::Page) ? document.relative_path : document&.path).to_s
         return nil if path.empty?
         return path if Pathname.new(path).absolute?
 
