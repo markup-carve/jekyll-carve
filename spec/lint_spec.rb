@@ -180,6 +180,12 @@ RSpec.describe "carve.lint" do
       expect { converter.check_lint! }.to raise_error(Jekyll::Errors::FatalException, /1 lint finding/)
     end
 
+    it "passes strict when rules turned off reach the include warning limit exactly" do
+      carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
+      render("index.crv", "---\n---\n", (1..100).map { |i| "{{ m#{i}.crv }}\n\n" }.join)
+      expect { converter.check_lint! }.not_to raise_error
+    end
+
     it "passes strict when a rule turned off stays under the include warning limit" do
       carve.update("lint" => "strict", "lint_rules" => { "include-not-found" => "off" })
       body = "{{ missing.crv }}\n\n" + ("``` =tex\nx\n```\n\n" * 101)

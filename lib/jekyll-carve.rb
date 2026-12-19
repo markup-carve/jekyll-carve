@@ -64,6 +64,7 @@ module Jekyll
         document = Rendering.current
         root = include_root
         include_page = !(root.nil? || document.nil? || document.path.to_s.empty?)
+        @suppressed_includes = 0
         html = render(content.to_s, document, include_page ? root : nil)
         lint(content.to_s, document, include_page ? root : nil) if lint_mode
         html
@@ -90,11 +91,7 @@ module Jekyll
       # YAML 1.1 reads a bare `on`/`off` as a boolean, so both spellings work.
       # A probe lint turns an unknown rule id into one clear error up front.
       def lint_rules
-        value = carve_config["lint_rules"]
-        return @lint_rules[1] if @lint_rules && @lint_rules[0] == value
-
-        @lint_rules = [Marshal.load(Marshal.dump(value)), parse_lint_rules(value)]
-        @lint_rules[1]
+        lint_setting("lint_rules") { |value| parse_lint_rules(value) }
       end
 
       # The platforms named under `carve.lint_platforms`, or nil.
@@ -102,14 +99,7 @@ module Jekyll
       # The engine's platform rules (`platform-issue-reference`,
       # `platform-mention-token`) check a page only for a named platform.
       def lint_platforms
-        value = carve_config["lint_platforms"]
-        return nil if value.nil? || value == []
-        unless value.is_a?(Array) && value.all?(String)
-          raise ArgumentError, "carve.lint_platforms: expected a list of platform names, got #{value.inspect}"
-        end
-
-        probe_lint("carve.lint_platforms", platforms: value)
-        value
+        lint_setting("lint_platforms") { |value| parse_lint_platforms(value) }
       end
 
       # Lint findings counted under `carve.lint: strict` since the last reset.
@@ -131,7 +121,7 @@ module Jekyll
       # Drop the strict-mode count, so each build is judged on its own.
       def reset_lint
         @lint_findings = 0
-        @lint_rules = nil
+        @lint_settings = nil
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -256,6 +246,30 @@ module Jekyll
         end
 
         [name, state]
+      end
+
+      # `carve.lint_platforms` checked against the engine, or nil.
+      def parse_lint_platforms(value)
+        return nil if value.nil? || value == []
+        unless value.is_a?(Array) && value.all?(String)
+          raise ArgumentError, "carve.lint_platforms: expected a list of platform names, got #{value.inspect}"
+        end
+
+        probe_lint("carve.lint_platforms", platforms: value)
+        value
+      end
+
+      # A parsed `carve.<key>` lint setting, parsed and probed once per value.
+      # The cache keeps a copy, so a setting changed in place is read again.
+      def lint_setting(key)
+        @lint_settings ||= {}
+        value = carve_config[key]
+        cached = @lint_settings[key]
+        return cached[1] if cached && cached[0] == value
+
+        parsed = yield value
+        @lint_settings[key] = [Marshal.load(Marshal.dump(value)), parsed]
+        parsed
       end
 
       # Whether `carve.lint_rules` turns this rule id off.
@@ -424,13 +438,14 @@ module Jekyll
         end
         return unless lint_mode == :strict
 
-        @lint_findings = lint_findings + findings.size + hidden_by_limit(page, reported, findings)
+        @lint_findings = lint_findings + findings.size
+        @lint_findings += hidden_by_limit(page, reported, findings) if root
       end
 
       # 1 when rules turned off filled the engine's include warning limit, so a
       # finding past it was never reported; strict cannot call that page clean.
       def hidden_by_limit(page, reported, findings)
-        return 0 if findings.size == reported.size
+        return 0 if findings.size == reported.size || !@suppressed_includes.to_i.positive?
         return 0 if reported.count { |finding| finding[:code].to_s.start_with?("include-") } < INCLUDE_WARNING_LIMIT
 
         Jekyll.logger.warn "Carve lint:",
@@ -468,7 +483,7 @@ module Jekyll
           where = origin && origin != page ? "#{page} (#{origin})" : page
           Jekyll.logger.warn "Carve:", "#{where}: #{warning[:code]}: #{warning[:message]}"
         end
-        suppressed = result[:suppressedWarnings].to_i
+        suppressed = @suppressed_includes = result[:suppressedWarnings].to_i
         if suppressed.positive?
           Jekyll.logger.warn "Carve:",
                              "#{page}: #{suppressed} further include warnings suppressed"
