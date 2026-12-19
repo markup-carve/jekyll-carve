@@ -532,7 +532,9 @@ module Jekyll
         regenerator = document.site&.regenerator
         return unless regenerator.respond_to?(:add_dependency)
 
-        regenerator.add_dependency(regenerator_key(document), target)
+        key = regenerator_key(document)
+        # Jekyll walks dependencies with no visited set; a self-edge recurses forever.
+        regenerator.add_dependency(key, target) unless key == target
       end
 
       # The path Jekyll's regenerator files this page under. For a page that is

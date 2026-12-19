@@ -27,8 +27,9 @@ RSpec.describe "Carve includes in a site build" do
     File.read(File.join(@dir, "out", relative))
   end
 
-  def build(carve)
+  def build(carve, incremental: false)
     config = Jekyll.configuration(
+      "incremental" => incremental,
       "source" => File.join(@dir, "src"),
       "destination" => File.join(@dir, "out"),
       "quiet" => true,
@@ -118,6 +119,13 @@ RSpec.describe "Carve includes in a site build" do
     site.render
     key = File.join(@dir, "src", "assets", "page.crv")
     expect(site.regenerator.metadata.dig(key, "deps")).to eq([File.join(theme, "assets", "frag.crv")])
+  end
+
+  it "survives a second incremental build over a self-include" do
+    write("self.crv", "---\nrender_with_liquid: false\n---\n\n{{ self.crv }}\n")
+    write("_notes/self.crv", "---\nrender_with_liquid: false\n---\n\n{{ self.crv }}\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
   end
 
   it "still refuses an include that escapes the root" do
