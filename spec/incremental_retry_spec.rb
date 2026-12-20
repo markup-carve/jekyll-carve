@@ -66,4 +66,38 @@ RSpec.describe "Incremental output freshness" do
       expect(File.mtime(page)).to eq(Time.at(1))
     end
   end
+
+  def drop_include(**options)
+    link("_includes/x.crv", "_layouts/default.crv")
+    write("_includes/frag.crv", "frag\n\n{{ x.crv }}\n")
+    write("_notes/pg.crv", "---\nlayout: default\nrender_with_liquid: false\n---\n{{ ../_includes/frag.crv }}\n")
+    site(**options).process
+    write("_includes/frag.crv", "frag alone\n")
+    site(**options).process
+  end
+
+  it "renders a formerly excluded layout when the filter changes" do
+    drop_include("exclude" => ["default.crv"])
+    write("_layouts/default.crv", "<main class=\"back\">{{ content }}</main>\n")
+    site.process
+    expect(File.read(File.join(@out, "notes/pg.html"))).to include('class="back"')
+  end
+
+  it "keeps the first pass layout through a more restrictive second pass" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["second_pass_spec"]
+
+      current.exclude << "default.crv"
+      current.layouts.merge!(Jekyll::LayoutReader.new(current).read)
+    end
+    %w[first second].each do |name|
+      write("_store/#{name}.crv", "<main class=\"#{name}\">{{ content }}</main>\n")
+      File.utime(1, 1, File.join(@source, "_store/#{name}.crv"))
+    end
+    link("_layouts/default.crv", "_store/first.crv")
+    drop_include("second_pass_spec" => true)
+    link("_layouts/default.crv", "_store/second.crv")
+    site("second_pass_spec" => true).process
+    expect(File.read(File.join(@out, "notes/pg.html"))).to include('class="second"')
+  end
 end

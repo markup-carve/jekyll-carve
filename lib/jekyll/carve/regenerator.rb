@@ -245,7 +245,10 @@ module Jekyll
           output = output_path(page)
           if !page.is_a?(Document) || page.write?
             snapshots = (entry[OUTPUTS] ||= {})
-            snapshots[output] = { "includes" => regenerator.carve_inputs(reported) }
+            snapshots[output] = {
+              "includes" => regenerator.carve_inputs(reported),
+              "layouts" => layout_inputs(page)
+            }
           end
           layouts[output] = layout_chain(page)
           dir_map[output] = dirs
@@ -370,6 +373,15 @@ module Jekyll
         names
       end
 
+      # Compare the selected objects, including missing parents. A second
+      # reader pass can be merged into the first or replace it entirely.
+      def layout_inputs(page)
+        layout_chain(page).to_h do |name|
+          layout = page.site.layouts[name]
+          [name, layout&.instance_variable_get(:@carve_read_state)]
+        end
+      end
+
       # The directories Jekyll reads layouts from, as written and resolved.
       # A theme's `_layouts` is named even while missing, so a layout created
       # there later keeps its watch, unless it leads out of the theme root,
@@ -427,6 +439,7 @@ module Jekyll
       # notice. No rules recorded, or an error, counts as read.
       def layout_entry?(rules, relative)
         return true if rules.nil?
+        return rules.any? { |pass| layout_entry?(pass, relative) } if rules.is_a?(Array)
         return false if relative.split("/").any? { |part| part.start_with?(".") } || relative.end_with?(".")
         return true if directory_rule?(rules, relative)
 
@@ -552,8 +565,17 @@ module Jekyll
     # hook (`:post_read`, a generator) may still change `site.exclude`.
     module LayoutReadSnapshot
       def read
-        site.instance_variable_set(:@carve_layout_filter, IncludeEdges.layout_filter(site))
-        super
+        return super unless site.incremental?
+
+        passes = site.instance_variable_get(:@carve_layout_filter) || []
+        site.instance_variable_set(:@carve_layout_filter, passes | [IncludeEdges.layout_filter(site)])
+        super.tap do |layouts|
+          layouts.each_value do |layout|
+            next if layout.instance_variable_defined?(:@carve_read_state)
+
+            layout.instance_variable_set(:@carve_read_state, [layout.path, IncludeEdges.state(layout.path)])
+          end
+        end
       end
     end
 
@@ -561,6 +583,11 @@ module Jekyll
     # site, even when no output was written. Retry through a complete pass
     # without rolling back plugin changes or already written files.
     module RetryBuild
+      def reset
+        @carve_layout_filter = nil
+        super
+      end
+
       def process
         regenerator.carve_pending.clear
         @carve_retry = !!@carve_incomplete
@@ -612,7 +639,7 @@ module Jekyll
 
           path = IncludeEdges.output_path(document)
           snapshot = outputs[path]
-          changed = snapshot ? output_changed?(snapshot) : entry[IncludeEdges::OWNERS]&.key?(path)
+          changed = snapshot ? output_changed?(snapshot, document) : entry[IncludeEdges::OWNERS]&.key?(path)
           carve_pending[document] = true if changed
         end
       end
@@ -621,7 +648,9 @@ module Jekyll
         @carve_pending ||= {}.compare_by_identity
       end
 
-      def output_changed?(snapshot)
+      def output_changed?(snapshot, document)
+        return true if snapshot["layouts"] != IncludeEdges.layout_inputs(document)
+
         snapshot["includes"].any? { |path, seen| !IncludeEdges.state(path).eql?(seen) }
       end
 
