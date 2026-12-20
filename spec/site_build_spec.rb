@@ -660,6 +660,93 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("dropdel.html")).to be(true)
   end
 
+  it "stops watching a missing include once a nested edit dropped its directive" do
+    write("nested.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
+    write("_includes/b.crv", "bee\n\n{{ leaf.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/b.crv", "bee alone\n")
+    touch_later("_includes/b.crv")
+    age_output("nested.html")
+    build({}, incremental: true)
+    expect(output_aged?("nested.html")).to be(false)
+    expect(output("nested.html")).to include("bee alone")
+    write("_includes/leaf.crv", "leaf arrived\n")
+    age_output("nested.html")
+    build({}, incremental: true)
+    expect(output_aged?("nested.html")).to be(true)
+    write("_includes/leaf.crv", "leaf edited\n")
+    touch_later("_includes/leaf.crv")
+    build({}, incremental: true)
+    expect(output_aged?("nested.html")).to be(true)
+  end
+
+  it "stops watching an include a nested edit dropped in the build that deleted it" do
+    write("nestdel.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
+    write("_includes/b.crv", "bee\n\n{{ leaf.crv }}\n")
+    write("_includes/leaf.crv", "leaf\n")
+    build({}, incremental: true)
+    write("_includes/b.crv", "bee alone\n")
+    touch_later("_includes/b.crv")
+    File.delete(File.join(@dir, "src", "_includes", "leaf.crv"))
+    build({}, incremental: true)
+    expect(output("nestdel.html")).to include("bee alone")
+    write("_includes/leaf.crv", "leaf back\n")
+    age_output("nestdel.html")
+    build({}, incremental: true)
+    expect(output_aged?("nestdel.html")).to be(true)
+  end
+
+  it "keeps a watch another page from the same source still reports" do
+    write("_includes/one.crv", "first fragment\n\n{{ leaf.crv }}\n")
+    write("_includes/two.crv", "second fragment\n")
+    write("variant.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    generator = Class.new(Jekyll::Generator) do
+      def generate(site)
+        original = site.pages.find { |page| page.name == "variant.crv" }
+        site.pages.delete(original)
+        %w[one two].each do |part|
+          page = Jekyll::Page.new(site, site.source, "", "variant.crv")
+          page.data["part"] = part
+          page.data["permalink"] = "/#{part}.html"
+          site.pages << page
+        end
+      end
+    end
+    begin
+      build({}, incremental: true)
+      File.delete(File.join(@dir, "out", "two.html"))
+      build({}, incremental: true)
+      expect(output("two.html")).to include("second fragment")
+      write("_includes/leaf.crv", "leaf arrived\n")
+      build({}, incremental: true)
+      expect(output("one.html")).to include("leaf arrived")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
+  it "rebuilds a page whose .crv layout comes back after older metadata was rendered once" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("_includes/part.crv", "part\n")
+    write("migrated.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nfirst\n\n{{ _includes/part.crv }}\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    write("_includes/part.crv", "part edited\n")
+    touch_later("_includes/part.crv")
+    build({}, incremental: true)
+    expect(output("migrated.html")).to include("part edited")
+    write("migrated.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nsecond\n\n{{ _includes/part.crv }}\n")
+    touch_later("migrated.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("migrated.html")).to match(/class="back".*second/m)
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)

@@ -137,6 +137,15 @@ module Jekyll
         regenerator_key(document) if matches(document.extname)
       end
 
+      # After a Carve page rendered, retire the watches its render dropped.
+      def reconcile_include_edges(document)
+        regenerator = document.site&.regenerator
+        key = include_edges_key(document)
+        return if key.nil? || !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
+
+        Jekyll::Carve::IncludeEdges.reconcile(regenerator, key, include_owner(document))
+      end
+
       # The containment root configured under `carve.include_root`, or nil when
       # `carve.includes` is off.
       #
@@ -546,7 +555,7 @@ module Jekyll
         target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
         return unless target.start_with?(File.join(base.to_s, ""))
 
-        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target)
+        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target, include_owner(document))
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
@@ -563,7 +572,12 @@ module Jekyll
 
         key = regenerator_key(document)
         # A self-edge adds nothing: Jekyll checks the page's own mtime anyway.
-        Jekyll::Carve::IncludeEdges.record(regenerator, key, target) unless key == target
+        Jekyll::Carve::IncludeEdges.record(regenerator, key, target, include_owner(document)) unless key == target
+      end
+
+      # Tells apart pages generated from one source (see IncludeEdges.reconcile).
+      def include_owner(document)
+        document.url if document.respond_to?(:url)
       end
 
       # The path Jekyll's regenerator files this page under. For a page that is
@@ -739,8 +753,11 @@ Jekyll::Hooks.register %i[pages documents], :pre_render do |document|
   Jekyll::Carve::Rendering.with(document)
 end
 
-Jekyll::Hooks.register %i[pages documents], :post_render do |_document|
+Jekyll::Hooks.register %i[pages documents], :post_render do |document|
   Jekyll::Carve::Rendering.clear
+  Array(document.site&.converters).each do |converter|
+    converter.reconcile_include_edges(document) if converter.is_a?(Jekyll::Carve::Converter)
+  end
 end
 
 # Resolve the symbol map once per build rather than once per process.

@@ -119,9 +119,15 @@ module Jekyll
     # alone: they may also belong to another page generated from the same
     # source. An include that did not resolve is watched the same way. Jekyll
     # resets all of it when the page file itself changes.
+    #
+    # Each page (by URL) keeps the include paths its latest render reported
+    # under `carve_owners`; a watch its earlier render reported and no page of
+    # the source reports any more is retired after the render.
     module IncludeEdges
       WATCH = "carve_watch"
       TARGETS = "carve_targets"
+      GUESSED = "carve_guessed"
+      OWNERS = "carve_owners"
 
       module_function
 
@@ -134,44 +140,73 @@ module Jekyll
         return unless entry
 
         # Metadata written before `carve_targets` existed has no list; there
-        # an edge to a Carve file is taken for an include edge.
-        legacy = !entry.key?(TARGETS)
-        entry[TARGETS] ||= entry["deps"].select { |dep| carve_file&.call(dep) }
+        # an edge to a Carve file is only guessed to be an include edge (it
+        # may be a `.crv` layout), until a render records it.
+        unless entry.key?(TARGETS)
+          entry[GUESSED] = entry["deps"].select { |dep| carve_file&.call(dep) }
+          entry[TARGETS] = []
+        end
+        guessed = entry[GUESSED] || []
         gone, other = entry["deps"].reject { |dep| File.exist?(dep) }
-                                   .partition { |dep| entry[TARGETS].include?(dep) }
+                                   .partition { |dep| entry[TARGETS].include?(dep) || guessed.include?(dep) }
         if stale?(key, entry)
           # A gone edge nobody can register again (a deleted layout) is kept,
           # as Jekyll's own reset would have kept it on this path; one only
-          # guessed to be an include (older metadata) stays watched. The
-          # render registers again whatever include it still needs.
+          # guessed to be an include stays watched. The render registers
+          # again whatever include it still needs.
           regenerator.add(key)
           entry = regenerator.metadata[key]
           entry["deps"] |= other
-          gone = [] unless legacy
+          gone &= guessed
         else
           entry["deps"] -= gone
           entry[TARGETS] -= gone
+          entry[GUESSED] = guessed - gone if entry.key?(GUESSED)
         end
         gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
         entry[TARGETS] ||= []
       end
 
-      def record(regenerator, key, target)
+      def record(regenerator, key, target, owner = nil)
         regenerator.add_dependency(key, target)
         entry = regenerator.respond_to?(:metadata) ? regenerator.metadata[key] : nil
         return unless entry && entry["deps"].include?(target)
 
+        report(regenerator, key, owner, target)
         targets = (entry[TARGETS] ||= [])
         targets << target unless targets.include?(target)
+        entry[GUESSED]&.delete(target)
       end
 
-      def watch(regenerator, key, target)
+      def watch(regenerator, key, target, owner = nil)
         entry = regenerator.metadata[key]
         return if entry.nil? || regenerator.disabled?
 
+        report(regenerator, key, owner, target)
         # An edge older metadata kept to this target would never settle.
         entry["deps"].delete(target)
         (entry[WATCH] ||= {})[target] = state(target)
+      end
+
+      def report(regenerator, key, owner, target)
+        return unless owner && regenerator.respond_to?(:carve_reports)
+
+        (regenerator.carve_reports[[key, owner]] ||= Set.new) << target
+      end
+
+      # After `owner` rendered: retire each watch its previous render reported
+      # that neither this render nor another page of the same source reports.
+      def reconcile(regenerator, key, owner)
+        entry = regenerator.metadata[key]
+        reported = regenerator.carve_reports.delete([key, owner]).to_a
+        return unless entry && owner
+
+        owners = (entry[OWNERS] ||= {})
+        dropped = Array(owners[owner]) - reported
+        owners[owner] = reported
+        still = owners.values.flatten
+        watch = entry[WATCH]
+        dropped.each { |path| watch.delete(path) unless still.include?(path) } if watch.is_a?(Hash)
       end
 
       # A file no page renders (a fragment, a layout) is re-added only by a
@@ -227,7 +262,13 @@ module Jekyll
 
       def clear_cache
         @carve_forgotten = nil
+        @carve_reports = nil
         super
+      end
+
+      # Include paths reported per [metadata key, page URL] during this build.
+      def carve_reports
+        @carve_reports ||= {}
       end
 
       def add_dependency(path, dependency)
