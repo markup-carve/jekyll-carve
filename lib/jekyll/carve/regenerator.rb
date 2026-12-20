@@ -126,6 +126,7 @@ module Jekyll
     # here for gone edges (`carve_kept`) are never retired: the edge may also
     # be a layout Jekyll cannot register again.
     module IncludeEdges
+      OUTPUTS = "carve_outputs"
       WATCH = "carve_watch"
       TARGETS = "carve_targets"
       GUESSED = "carve_guessed"
@@ -208,7 +209,11 @@ module Jekyll
       def report(regenerator, key, owner, target)
         return unless owner && regenerator.respond_to?(:carve_reports)
 
-        regenerator.carve_reports[[key, owner]]&.add(target)
+        report = regenerator.carve_reports[[key, owner]]
+        return unless report
+
+        report.add(target)
+        regenerator.carve_inputs(report)[target] = state(target)
       end
 
       # After every page rendered, so the order of pages generated from one
@@ -222,12 +227,12 @@ module Jekyll
         scans = {}
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
-          retire(entry, reports, scans) if entry
+          retire(entry, reports, scans, regenerator) if entry
         end
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports, scans = {})
+      def retire(entry, reports, scans, regenerator)
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
@@ -238,6 +243,10 @@ module Jekyll
         filter = site.instance_variable_get(:@carve_layout_filter)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
+          if !page.is_a?(Document) || page.write?
+            snapshots = (entry[OUTPUTS] ||= {})
+            snapshots[output] = { "includes" => regenerator.carve_inputs(reported) }
+          end
           layouts[output] = layout_chain(page)
           dir_map[output] = dirs
           filters[output] = filter
@@ -553,11 +562,19 @@ module Jekyll
     # without rolling back plugin changes or already written files.
     module RetryBuild
       def process
+        regenerator.carve_pending.clear
         @carve_retry = !!@carve_incomplete
         @carve_incomplete = true
         super.tap { @carve_incomplete = false }
       ensure
         @carve_retry = false
+      end
+
+      # Only decide freshness at render time. The write pass must use the
+      # same decision even after reconciliation advances the snapshots.
+      def render_regenerated(document, payload)
+        regenerator.check_carve_output(document) unless regenerator.disabled?
+        super
       end
 
       def carve_retry?
@@ -572,12 +589,49 @@ module Jekyll
         result = super
         return result if disabled? || !(document.is_a?(Page) || document.is_a?(Document))
 
-        result ||= site.carve_retry?
+        result ||= site.carve_retry? || carve_pending.key?(document)
         forget_carve_edges(document) if result
         result
       end
 
+      # Jekyll replaces a source entry on an edit. Other destinations still
+      # need the inputs of their last render, even across that replacement.
+      def add(path)
+        outputs = metadata.dig(path, IncludeEdges::OUTPUTS)
+        super.tap { metadata[path][IncludeEdges::OUTPUTS] = outputs if outputs }
+      end
+
+      def check_carve_output(document)
+        return if document.is_a?(Document) && !document.write?
+
+        Array(site.converters).grep(Jekyll::Carve::Converter).each do |converter|
+          key = converter.include_edges_key(document)
+          next unless key && (entry = metadata[key])
+
+          outputs = entry[IncludeEdges::OUTPUTS] || {}
+
+          path = IncludeEdges.output_path(document)
+          snapshot = outputs[path]
+          changed = snapshot ? output_changed?(snapshot) : entry[IncludeEdges::OWNERS]&.key?(path)
+          carve_pending[document] = true if changed
+        end
+      end
+
+      def carve_pending
+        @carve_pending ||= {}.compare_by_identity
+      end
+
+      def output_changed?(snapshot)
+        snapshot["includes"].any? { |path, seen| !IncludeEdges.state(path).eql?(seen) }
+      end
+
+      def carve_inputs(report)
+        @carve_inputs ||= {}.compare_by_identity
+        @carve_inputs[report] ||= {}
+      end
+
       def clear_cache
+        @carve_inputs = nil
         @carve_forgotten = nil
         @carve_reports = nil
         super
