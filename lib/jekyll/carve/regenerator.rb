@@ -121,18 +121,26 @@ module Jekyll
       # A page whose own file changed is re-added as Jekyll does for an own
       # change (all edges reset, Liquid registers its own again during this
       # render). Jekyll skips that when a dependency answered modified first,
-      # and the page would then rebuild once more on the next build. An entry
-      # from before ownership tracking is re-added the same way, once.
+      # and the page would then rebuild once more on the next build.
+      #
+      # An entry without the ownership mark (fresh, or persisted by an older
+      # release) keeps its edges, since another plugin may have registered
+      # them this build; only edges to files that no longer exist are dropped,
+      # and the edges this render registers again are claimed.
       def forget(regenerator, key)
         entry = regenerator.metadata[key]
         return unless entry
 
-        if stale?(key, entry) || !entry[OWNED]
+        if stale?(key, entry)
           regenerator.add(key)
           entry = regenerator.metadata[key]
-        else
+        elsif entry[OWNED]
           entry["deps"] -= Array(entry.delete("carve_deps"))
           entry.delete("carve_unresolved")
+          entry.delete("carve_claim")
+        else
+          entry["deps"] = entry["deps"].select { |dep| File.exist?(dep) }
+          entry["carve_claim"] = true
         end
         entry[OWNED] = true
       end
@@ -142,17 +150,25 @@ module Jekyll
 
         refresh(regenerator, target)
         entry = regenerator.metadata[key]
-        return if entry.nil? || entry["deps"].include?(target)
+        return if entry.nil?
 
+        # An edge already present belongs to Liquid or another plugin, except
+        # while an unmarked entry is taken over.
+        claimable = entry["carve_claim"] || !entry["deps"].include?(target)
         regenerator.add_dependency(key, target)
-        (entry["carve_deps"] ||= []) << target if entry["deps"].include?(target)
+        claim(entry, target) if claimable && entry["deps"].include?(target)
+      end
+
+      def claim(entry, target)
+        owned = (entry["carve_deps"] ||= [])
+        owned << target unless owned.include?(target)
       end
 
       def watch_unresolved(regenerator, key, target)
         entry = regenerator.metadata[key]
         return if entry.nil? || regenerator.disabled?
 
-        (entry["carve_unresolved"] ||= {})[target] = mtime(target)
+        (entry["carve_unresolved"] ||= {})[target] = state(target)
       end
 
       # A fragment no page renders is re-added only by a dependency walk that
@@ -167,13 +183,14 @@ module Jekyll
         File.exist?(path) && !entry["mtime"].eql?(File.mtime(path))
       end
 
-      def mtime(path)
-        File.exist?(path) ? File.mtime(path) : nil
+      # Readability too: a chmod repairs a target without touching its mtime.
+      def state(path)
+        File.exist?(path) ? [File.mtime(path), File.readable?(path)] : nil
       end
 
       def unresolved_changed?(entry)
         unresolved = entry["carve_unresolved"]
-        unresolved.is_a?(Hash) && unresolved.any? { |path, seen| !mtime(path).eql?(seen) }
+        unresolved.is_a?(Hash) && unresolved.any? { |path, seen| !state(path).eql?(seen) }
       end
     end
 

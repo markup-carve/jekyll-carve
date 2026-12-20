@@ -549,9 +549,25 @@ module Jekyll
 
         base = Pathname.new(root.to_s).cleanpath
         target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
-        return unless target.start_with?(File.join(base.to_s, ""))
+        return unless contained?(target, base.to_s)
 
         Jekyll::Carve::IncludeEdges.watch_unresolved(regenerator, regenerator_key(document), target)
+      end
+
+      # Whether a target lies inside the root once symlinks are resolved, for
+      # the deepest existing ancestor when the target itself is absent.
+      def contained?(target, root)
+        real_root = File.realpath(root)
+        path = Pathname.new(target)
+        rest = []
+        until path.exist? || path.root?
+          rest.unshift(path.basename.to_s)
+          path = path.dirname
+        end
+        real = File.join(path.realpath.to_s, *rest)
+        real.start_with?(File.join(real_root, ""))
+      rescue SystemCallError
+        false
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.

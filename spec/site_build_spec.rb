@@ -323,6 +323,52 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("old.html")).to be(true)
   end
 
+  it "rebuilds a page once an unreadable include is made readable" do
+    write("perm.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    fragment = File.join(@dir, "src", "_includes", "frag.crv")
+    File.chmod(0o000, fragment)
+    skip "running with permission overrides" if File.readable?(fragment)
+    build({}, incremental: true)
+    expect(output("perm.html")).to include("{{ _includes/frag.crv }}")
+    File.chmod(0o644, fragment)
+    build({}, incremental: true)
+    expect(output("perm.html")).to include("fragment body")
+  end
+
+  it "does not watch an include that a symlink leads outside the root" do
+    outside = File.join(@dir, "elsewhere")
+    FileUtils.mkdir_p(outside)
+    File.symlink(outside, File.join(@dir, "src", "link"))
+    write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ link/gone.crv }}\n")
+    build({}, incremental: true)
+    File.write(File.join(outside, "gone.crv"), "outside\n")
+    age_output("linked.html")
+    build({}, incremental: true)
+    expect(output_aged?("linked.html")).to be(true)
+  end
+
+  it "keeps a dependency another pre_render hook registered on the first build" do
+    write("_data/info.yml", "name: one\n")
+    write("dataful.crv", "---\nrender_with_liquid: false\n---\n\ndata page\n")
+    data_file = File.join(@dir, "src", "_data", "info.yml")
+    hook = proc do |document|
+      next unless document.relative_path == "dataful.crv"
+
+      document.site.regenerator.add_dependency(document.site.in_source_dir("dataful.crv"), data_file)
+    end
+    Jekyll::Hooks.register :pages, :pre_render, priority: :high, &hook
+    begin
+      build({}, incremental: true)
+      age_output("dataful.html")
+      write("_data/info.yml", "name: two\n")
+      touch_later("_data/info.yml")
+      build({}, incremental: true)
+      expect(output_aged?("dataful.html")).to be(false)
+    ensure
+      Jekyll::Hooks.instance_variable_get(:@registry)[:pages][:pre_render].delete(hook)
+    end
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)
