@@ -249,6 +249,7 @@ module Jekyll
             snapshots[output] = {
               "includes" => regenerator.carve_inputs(reported),
               "source" => entry["mtime"],
+              "renderer" => report.initial,
               "layouts" => report.inputs,
               "layout_files" => report.files
             }
@@ -578,13 +579,28 @@ module Jekyll
         super
       end
 
-      def carve_layout_inputs(names)
+      def carve_layout_inputs(names, selection = @carve_selection)
         names.to_h do |name|
-          [name, @carve_selection[name]&.instance_variable_get(:@carve_read_state)]
+          layout = selection[name]
+          state = layout&.instance_variable_get(:@carve_read_state)
+          if layout && !state
+            path = layout.path if layout.respond_to?(:path)
+            state = [path, path && carve_file_state(path)]
+          end
+          [name, state]
         end
       end
 
+      def carve_initial_inputs(names)
+        carve_layout_inputs(names, @carve_initial)
+      end
+
+      def carve_rendering?(page)
+        @carve_document.equal?(page)
+      end
+
       def carve_layout_report(page)
+        @carve_reports ||= {}.compare_by_identity
         @carve_reports[page] ||= LayoutReport.new
       end
 
@@ -611,9 +627,14 @@ module Jekyll
             @carve_selection = layouts.dup
             @carve_files = {}
           end
+          @carve_document = document
+          initial = document.renderer.layouts
+          @carve_initial = initial.equal?(layouts) ? @carve_selection : initial.dup
           regenerator.check_carve_output(document)
         end
         super
+      ensure
+        @carve_document = @carve_initial = nil
       end
 
       def carve_retry?
@@ -663,8 +684,7 @@ module Jekyll
 
           path = IncludeEdges.output_path(document)
           snapshot = outputs[path]
-          changed = snapshot ? output_changed?(snapshot, entry) : entry[IncludeEdges::OWNERS]&.key?(path)
-          carve_pending[document] = true if changed
+          carve_pending[document] = true if !snapshot || output_changed?(snapshot, entry)
         end
       end
 
@@ -677,12 +697,15 @@ module Jekyll
 
         # A render hook may have supplied the layout. Check those names
         # against today's reader before the hook has had a chance to run.
+        initial = snapshot["renderer"]
+        return true unless initial && initial == site.carve_initial_inputs(initial.keys)
+
         layouts = snapshot["layouts"]
         return true unless layouts && layouts == site.carve_layout_inputs(layouts.keys)
 
         return true if snapshot.fetch("layout_files", {}).any? { |path, seen| !site.carve_file_state(path).eql?(seen) }
 
-        snapshot["includes"].any? { |path, seen| !IncludeEdges.state(path).eql?(seen) }
+        snapshot["includes"].any? { |path, seen| !site.carve_file_state(path).eql?(seen) }
       end
 
       def carve_inputs(report)

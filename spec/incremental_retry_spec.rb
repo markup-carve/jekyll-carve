@@ -351,4 +351,56 @@ RSpec.describe "Incremental output freshness" do
     site("discard_spec" => true, "exclude" => ["default.crv"]).process
     expect(File.mtime(output)).to eq(Time.at(1))
   end
+
+  it "allows a plugin to render a page before the site renders" do
+    write("pg.crv", "---\n---\nhello\n")
+    build = site
+    build.read
+    page = build.pages.first
+    page.render(build.layouts, build.site_payload)
+    expect(page.output).to include("hello")
+  end
+
+  it "refreshes an older destination after migrating shared metadata" do
+    write("pg.crv", "---\n---\nold\n")
+    second = "#{@out}2"
+    site.process
+    site(second).process
+    file = File.join(@source, ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(file))
+    metadata.each_value { |entry| entry.delete("carve_outputs") }
+    File.binwrite(file, Marshal.dump(metadata))
+    write("pg.crv", "---\n---\nnew\n")
+    File.utime(10, 10, File.join(@source, "pg.crv"))
+    site.process
+    site(second).process
+    expect(File.read(File.join(second, "pg.html"))).to include("new")
+  end
+
+  it "checks the renderer selection made by a site hook" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["preferred_spec"]
+
+      current.pages.first.renderer.layouts = { "base" => current.layouts["preferred"] || current.layouts["fallback"] }
+    end
+    write("_layouts/fallback.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: base\n---\nhello\n")
+    site("preferred_spec" => true).process
+    write("_layouts/preferred.html", "<article>{{ content }}</article>")
+    site("preferred_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
+
+  it "distinguishes a newly registered layout from a missing one" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["custom_spec"] && File.exist?(current.in_source_dir("_custom/new.html"))
+
+      current.layouts["custom"] = Jekyll::Layout.new(current, current.in_source_dir("_custom"), "new.html")
+    end
+    write("pg.crv", "---\nlayout: custom\n---\nhello\n")
+    site("custom_spec" => true).process
+    write("_custom/new.html", "<article>{{ content }}</article>")
+    site("custom_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
 end

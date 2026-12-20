@@ -22,21 +22,26 @@ module Jekyll
     # A report belongs to one render. Record actual objects as Jekyll visits
     # them, so the renderer owns cycle detection and parent resolution.
     class LayoutReport
-      attr_reader :rules, :files, :inputs
+      attr_reader :rules, :files, :inputs, :initial
 
       def initialize
         @rules = {}
         @files = {}
         @inputs = {}
+        @initial = {}
       end
 
-      def request(site, map, name)
+      def request(site, map, name, first: false)
         return if name.nil?
 
         @name = name.to_s
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
-        @inputs.merge!(site.carve_layout_inputs([@name]))
+        if first
+          @initial = site.carve_initial_inputs([@name])
+        else
+          @inputs.merge!(site.carve_layout_inputs([@name]))
+        end
       end
 
       def use(site, layout)
@@ -55,9 +60,9 @@ module Jekyll
 
     module LayoutUse
       def place_in_layouts(content, payload, info)
-        if site.incremental? && site.regenerator.carve_reporting?(document)
+        if site.carve_rendering?(document) && site.regenerator.carve_reporting?(document)
           @carve_report = site.carve_layout_report(document)
-          @carve_report.request(site, layouts, document.data["layout"])
+          @carve_report.request(site, layouts, document.data["layout"], first: true)
         end
         super
       ensure
