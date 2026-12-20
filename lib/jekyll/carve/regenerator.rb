@@ -275,14 +275,31 @@ module Jekyll
       end
 
       # A file Jekyll would read as a requested layout: under a layouts
-      # directory, named as `LayoutReader#layout_name` does, as written or
-      # where its symlinks lead. A same-named file elsewhere is no layout.
+      # directory, matching `**/*.*` and named as `LayoutReader#layout_name`
+      # does, as written or at any hop of its symlinks. A same-named file
+      # elsewhere is no layout.
       def layout_file?(path, layouts, dirs)
-        [path, resolve(path)].any? do |candidate|
+        hops(path).any? do |candidate|
+          next false unless File.basename(candidate).b.match?(/\A[^.].*\./n)
+
           dirs.any? do |dir|
             candidate.start_with?(dir) && layouts.include?(candidate.delete_prefix(dir).split(".")[0..-2].join("."))
           end
         end
+      end
+
+      # `path`, each link target along its symlinks, and where it all leads.
+      def hops(path)
+        found = [path]
+        current = path
+        while found.size < 40 && File.symlink?(current)
+          link = File.readlink(current)
+          current = link.start_with?("/") ? link : File.join(File.dirname(current), link)
+          found << File.expand_path(current)
+        end
+        found | found.map { |hop| resolve(hop) }
+      rescue SystemCallError, ArgumentError, EncodingError
+        [path, resolve(path)]
       end
 
       # Where `path` leads through every symlink, dangling ones included, in

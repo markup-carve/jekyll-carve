@@ -957,6 +957,20 @@ RSpec.describe "Carve includes in a site build" do
     expect(File.read(File.join(@dir, "out-a", "twodest.html"))).to match(/class="back".*queue alone/m)
   end
 
+  it "counts a layout reached at an intermediate symlink hop but no file without an extension" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts", "default.d"))
+    write("_store/one.crv", "one\n")
+    layout = File.join(@dir, "src", "_layouts", "default.crv")
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), layout)
+    hop = File.join(@dir, "src", "_includes", "hop.crv")
+    File.symlink(layout, hop)
+    site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
+    dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
+    expect(Jekyll::Carve::IncludeEdges.layout_file?(hop, ["default"], dirs)).to be(true)
+    plain = File.join(@dir, "src", "_layouts", "default.d", "item")
+    expect(Jekyll::Carve::IncludeEdges.layout_file?(plain, ["default"], dirs)).to be(false)
+  end
+
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
     FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
     File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))
