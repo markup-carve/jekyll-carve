@@ -246,8 +246,7 @@ module Jekyll
         through = layout_links(requested, scans)
         dropped.each do |path|
           candidates = hops(path)
-          next if candidates.any? { |hop| through.include?(hop) && (hop == path || File.symlink?(hop)) }
-          next if through.include?(hop_form(path))
+          next if (candidates - [resolve(path)]).intersect?(through)
 
           next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
 
@@ -266,8 +265,9 @@ module Jekyll
         dirs&.flat_map { |dir| [dir, File.join(resolve(dir.chomp("/")), "")] }&.uniq
       end
 
-      # Every hop of the requested layout files' own symlinks: a dropped
-      # include a layout links through is still that layout's dependency.
+      # Every hop of the requested layout files' own symlinks but the file
+      # they finally reach: a dropped include whose chain shares one of them
+      # (a file or directory link) still steers that layout.
       # `scans` caches each lookup for one reconcile.
       def layout_links(requested, scans)
         requested.values.flat_map do |names, dirs|
@@ -282,7 +282,10 @@ module Jekyll
         stem = File.basename(base)
         Dir.children(parent)
            .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
-           .flat_map { |child| hops(File.join(parent, child)) }
+           .flat_map do |child|
+             file = File.join(parent, child)
+             hops(file) - [resolve(file)]
+           end
       rescue SystemCallError, ArgumentError, EncodingError
         []
       end
