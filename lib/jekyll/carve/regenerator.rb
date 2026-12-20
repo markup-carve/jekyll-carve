@@ -135,16 +135,19 @@ module Jekyll
 
         # Metadata written before `carve_targets` existed has no list; there
         # an edge to a Carve file is taken for an include edge.
+        legacy = !entry.key?(TARGETS)
         entry[TARGETS] ||= entry["deps"].select { |dep| carve_file&.call(dep) }
         gone, other = entry["deps"].reject { |dep| File.exist?(dep) }
                                    .partition { |dep| entry[TARGETS].include?(dep) }
         if stale?(key, entry)
           # A gone edge nobody can register again (a deleted layout) is kept,
-          # as Jekyll's own reset would have kept it on this path; a gone
-          # include edge, possibly a layout in older metadata, stays watched.
+          # as Jekyll's own reset would have kept it on this path; one only
+          # guessed to be an include (older metadata) stays watched. The
+          # render registers again whatever include it still needs.
           regenerator.add(key)
           entry = regenerator.metadata[key]
           entry["deps"] |= other
+          gone = [] unless legacy
         else
           entry["deps"] -= gone
           entry[TARGETS] -= gone
@@ -243,6 +246,10 @@ module Jekyll
           next if key.nil? || forgotten.key?(key)
 
           forgotten[key] = true
+          # Settle the key's own answer first: a page with `regenerate: true`
+          # renders unchecked, and a sibling generated from the same source
+          # must still see the edges this reset is about to settle.
+          modified?(key)
           IncludeEdges.forget(self, key) { |path| converter.matches(File.extname(path)) }
         end
       end

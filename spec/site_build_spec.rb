@@ -647,6 +647,19 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("oldlaid.html")).to match(/class="back".*second/m)
   end
 
+  it "does not watch an include that an edit dropped in the build that deleted it" do
+    write("dropdel.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("dropdel.crv", "---\nrender_with_liquid: false\n---\n\nplain now\n")
+    touch_later("dropdel.crv")
+    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
+    build({}, incremental: true)
+    write("_includes/frag.crv", "fragment back\n")
+    age_output("dropdel.html")
+    build({}, incremental: true)
+    expect(output_aged?("dropdel.html")).to be(true)
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)
