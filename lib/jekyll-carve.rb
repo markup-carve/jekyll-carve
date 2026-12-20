@@ -753,11 +753,6 @@ end
 # `converters` is nil the first time this fires: `Site#initialize` calls `reset`
 # BEFORE `setup`, and `setup` is what builds the converter list.
 Jekyll::Hooks.register :site, :after_reset do |site|
-  regenerator = site.respond_to?(:regenerator) ? site.regenerator : nil
-  regenerator.begin_carve_build if regenerator.respond_to?(:begin_carve_build)
-end
-
-Jekyll::Hooks.register :site, :after_reset do |site|
   Array(site.converters).each do |converter|
     next unless converter.is_a?(Jekyll::Carve::Converter)
 

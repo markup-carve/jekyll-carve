@@ -75,7 +75,7 @@ module Jekyll
         entry = @regenerator.metadata[node]
         @deps[node] = entry ? entry["deps"].dup : []
         @own_change[node] = entry.nil? || !(File.exist?(node) && entry["mtime"].eql?(File.mtime(node)))
-        @watch_fired[node] = entry && IncludeEdges.watch_fired?(entry)
+        @watch_fired[node] = entry && IncludeEdges.settle_watch(entry)
       end
 
       # Pop the component rooted at `node` and give every member one answer.
@@ -112,7 +112,7 @@ module Jekyll
     # and a dependency whose file is gone answers modified on every check. So
     # when a Carve page renders, an edge to a file that no longer exists is
     # turned into a watch under `carve_watch` (path to file state), which
-    # fires once the file comes back. Edges to existing files are left alone:
+    # fires once when the file comes back. Edges to existing files are left alone:
     # they never cause a rebuild on their own, and they may belong to Liquid,
     # a layout, another plugin or another page generated from the same
     # source. An include that did not resolve is watched the same way.
@@ -124,15 +124,19 @@ module Jekyll
       # A page whose own file changed is re-added as Jekyll does for an own
       # change (edges reset; every hook, Liquid and Carve register theirs
       # again during this render). Jekyll skips that when a dependency
-      # answered modified first, and the page would rebuild once more.
+      # answered modified first, and the page would rebuild once more. Edges
+      # to gone files are carried over as watches, since nothing can register
+      # a file that does not exist (a deleted layout).
       def forget(regenerator, key)
         entry = regenerator.metadata[key]
         return unless entry
-        return regenerator.add(key) if stale?(key, entry)
 
-        watch = entry.delete(WATCH) || {}
-        watch.select! { |path, seen| state(path).eql?(seen) }
         gone = entry["deps"].reject { |dep| File.exist?(dep) }
+        watch = (entry.delete(WATCH) || {}).reject { |path, _| File.exist?(path) }
+        if stale?(key, entry)
+          regenerator.add(key)
+          entry = regenerator.metadata[key]
+        end
         entry["deps"] -= gone
         gone.each { |dep| watch[dep] = state(dep) }
         entry[WATCH] = watch unless watch.empty?
@@ -173,9 +177,21 @@ module Jekyll
         nil
       end
 
-      def watch_fired?(entry)
+      # Whether a watched path changed. The new state is recorded at once, so
+      # a watch fires for one build even on a page that no longer renders.
+      def settle_watch(entry)
         watch = entry[WATCH]
-        watch.is_a?(Hash) && watch.any? { |path, seen| !state(path).eql?(seen) }
+        return false unless watch.is_a?(Hash)
+
+        fired = false
+        watch.each do |path, seen|
+          now = state(path)
+          next if now.eql?(seen)
+
+          watch[path] = now
+          fired = true
+        end
+        fired
       end
     end
 
@@ -189,25 +205,8 @@ module Jekyll
         result
       end
 
-      # Called from the `:site, :after_reset` hook. A build that failed before
-      # its metadata was written (`jekyll serve` keeps this object) is rolled
-      # back to the metadata it started from, so the pages it did not write
-      # stay pending.
-      def begin_carve_build
+      def clear_cache
         @carve_forgotten = nil
-        return @carve_snapshot = nil if disabled?
-
-        @metadata = @carve_snapshot if @carve_snapshot
-        @carve_snapshot = Marshal.load(Marshal.dump(metadata))
-      end
-
-      def clear
-        @carve_snapshot = nil
-        super
-      end
-
-      def write_metadata
-        @carve_snapshot = nil
         super
       end
 

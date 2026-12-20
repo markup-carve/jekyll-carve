@@ -481,20 +481,6 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("rep.html")).to include("fragment local")
   end
 
-  it "keeps a page pending after a strict lint failure under a kept regenerator" do
-    write("strict.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
-    config = Jekyll.configuration(
-      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
-      "quiet" => true, "carve" => { "includes" => true, "lint" => "strict" }
-    )
-    site = Jekyll::Site.new(config)
-    site.process
-    expect(output("strict.html")).to include("fragment body")
-    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
-    expect { site.process }.to raise_error(Jekyll::Errors::FatalException)
-    expect { site.process }.to raise_error(Jekyll::Errors::FatalException)
-  end
-
   it "rebuilds a page whose layout comes back after a legacy migration" do
     write("_layouts/plain.html", "<main>{{ content }}</main>\n")
     write("laid.crv", "---\nlayout: plain\n---\n\nlaid out\n")
@@ -570,6 +556,38 @@ RSpec.describe "Carve includes in a site build" do
     age_output("cleared.html")
     site.process
     expect(output_aged?("cleared.html")).to be(false)
+  end
+
+  it "rebuilds a page whose layout comes back after it was deleted along with a page edit" do
+    write("_layouts/plain.html", "<main>{{ content }}</main>\n")
+    write("edited.crv", "---\nlayout: plain\n---\n\nfirst\n")
+    build({}, incremental: true)
+    write("edited.crv", "---\nlayout: plain\n---\n\nsecond\n")
+    touch_later("edited.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.html"))
+    build({}, incremental: true)
+    write("_layouts/plain.html", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("edited.html")).to include("class=\"back\"", "second")
+  end
+
+  it "settles a watch on a child that is no longer rendered" do
+    write("pg2.crv", "---\nrender_with_liquid: false\n---\n\n{{ kid2.crv }}\n")
+    write("kid2.crv", "---\nrender_with_liquid: false\n---\n\nkid\n\n{{ leaf2.crv }}\n")
+    build({}, incremental: true)
+    config = lambda do
+      Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+        "quiet" => true, "exclude" => ["kid2.crv"], "carve" => { "includes" => true }
+      )
+    end
+    Jekyll::Site.new(config.call).process
+    write("leaf2.crv", "leaf\n")
+    Jekyll::Site.new(config.call).process
+    Jekyll::Site.new(config.call).process
+    age_output("pg2.html")
+    Jekyll::Site.new(config.call).process
+    expect(output_aged?("pg2.html")).to be(true)
   end
 
   it "leaves a missing tilde include literal" do
