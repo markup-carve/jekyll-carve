@@ -132,6 +132,7 @@ module Jekyll
       OWNERS = "carve_owners"
       KEPT = "carve_kept"
       LAYOUTS = "carve_layouts"
+      LAYOUT_DIRS = "carve_layout_dirs"
 
       module_function
 
@@ -223,9 +224,12 @@ module Jekyll
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
+        dir_map = (entry[LAYOUT_DIRS] ||= {})
+        dirs = layout_dirs(reports.first[0][1].site)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
           layouts[output] = layout_chain(page)
+          dir_map[output] = dirs
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           previous - owners[output]
@@ -234,9 +238,12 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         protected = owners.values.flatten | kept
-        names = layouts.values.flatten.uniq
-        dirs = layout_dirs(reports.first[0][1].site)
-        dropped.each { |path| watch.delete(path) unless protected.include?(path) || layout_file?(path, names, dirs) }
+        dropped.each do |path|
+          next if protected.include?(path)
+          next if layouts.any? { |output, names| layout_file?(path, names, dir_map[output] || dirs) }
+
+          watch.delete(path)
+        end
       end
 
       # The layout names a page requests, its own and each one's parent, down
@@ -252,17 +259,15 @@ module Jekyll
       end
 
       # The directories Jekyll reads layouts from, as written and resolved.
-      # A theme's missing `_layouts` (`layouts_path` is nil then) is named too,
-      # so a layout created there later keeps its watch; a symlink there is
-      # left to `layouts_path`, which refuses one leaving the theme root.
+      # A theme's `_layouts` is named even while missing, so a layout created
+      # there later keeps its watch, unless it leads out of the theme root,
+      # which Jekyll refuses.
       def layout_dirs(site)
         dirs = [site.in_source_dir(site.config["layouts_dir"])]
         if site.theme
-          dirs << site.theme.layouts_path
-          missing = Jekyll.sanitized_path(site.theme.root, "_layouts")
-          dirs << missing unless File.symlink?(missing)
+          theme = Jekyll.sanitized_path(site.theme.root, "_layouts")
+          dirs << theme if resolve(theme).start_with?(File.join(resolve(site.theme.root), ""))
         end
-        dirs.compact!
         (dirs | dirs.map { |dir| resolve(dir) }).map { |dir| File.join(dir, "") }
       end
 

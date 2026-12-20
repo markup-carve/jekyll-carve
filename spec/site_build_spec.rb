@@ -904,7 +904,7 @@ RSpec.describe "Carve includes in a site build" do
     theme = File.join(@dir, "theme")
     FileUtils.mkdir_p(theme)
     site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
-    allow(site).to receive(:theme).and_return(instance_double(Jekyll::Theme, root: theme, layouts_path: nil))
+    allow(site).to receive(:theme).and_return(instance_double(Jekyll::Theme, root: theme))
     dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
     layout = File.join(theme, "_layouts", "default.crv")
     expect(Jekyll::Carve::IncludeEdges.layout_file?(layout, ["default"], dirs)).to be(true)
@@ -917,10 +917,44 @@ RSpec.describe "Carve includes in a site build" do
     FileUtils.mkdir_p(theme)
     File.symlink(File.join(@dir, "elsewhere"), File.join(theme, "_layouts"))
     site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
-    allow(site).to receive(:theme).and_return(instance_double(Jekyll::Theme, root: theme, layouts_path: nil))
+    allow(site).to receive(:theme).and_return(instance_double(Jekyll::Theme, root: theme))
     dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
     outside = File.join(@dir, "elsewhere", "default.crv")
     expect(Jekyll::Carve::IncludeEdges.layout_file?(outside, ["default"], dirs)).to be(false)
+  end
+
+  it "counts a dangling theme layouts symlink inside the theme as a layout directory" do
+    theme = File.join(@dir, "theme")
+    FileUtils.mkdir_p(theme)
+    File.symlink(File.join(theme, "later"), File.join(theme, "_layouts"))
+    site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
+    allow(site).to receive(:theme).and_return(instance_double(Jekyll::Theme, root: theme))
+    dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
+    expect(Jekyll::Carve::IncludeEdges.layout_file?(File.join(theme, "later", "default.crv"), ["default"], dirs)).to be(true)
+  end
+
+  it "checks a skipped output's layout against the layouts directory of its own build" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_a"))
+    File.symlink(File.join(@dir, "src", "_a", "default.crv"), File.join(@dir, "src", "_includes", "lay-a.crv"))
+    write("_includes/q.crv", "queue\n\n{{ lay-a.crv }}\n")
+    write("twodest.crv", "---\nlayout: default\nrender_with_liquid: false\n---\n\n{{ _includes/q.crv }}\n")
+    build_in = lambda do |side|
+      config = Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out-#{side}"),
+        "layouts_dir" => "_#{side}", "quiet" => true, "carve" => { "includes" => true }
+      )
+      Jekyll::Site.new(config).process
+    end
+    build_in.call("a")
+    build_in.call("b")
+    write("_includes/q.crv", "queue alone\n")
+    touch_later("_includes/q.crv")
+    build_in.call("a")
+    touch_later("_includes/q.crv")
+    build_in.call("b")
+    write("_a/default.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build_in.call("a")
+    expect(File.read(File.join(@dir, "out-a", "twodest.html"))).to match(/class="back".*queue alone/m)
   end
 
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
