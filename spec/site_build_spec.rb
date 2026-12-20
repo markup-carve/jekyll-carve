@@ -746,6 +746,23 @@ RSpec.describe "Carve includes in a site build" do
     end
   end
 
+  it "keeps a watch on a layout a nested fragment names in the build that deletes it" do
+    write("_layouts/shared.crv", "<main>{{ content }}</main>\n")
+    write("_includes/c.crv", "sea\n")
+    write("named.crv", "---\nlayout: shared\nrender_with_liquid: false\n---\n\n{{ _includes/c.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/c.crv", "sea\n\n{{ ../_layouts/shared.crv }}\n")
+    touch_later("_includes/c.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "shared.crv"))
+    build({}, incremental: true)
+    write("_includes/c.crv", "sea alone\n")
+    touch_later("_includes/c.crv")
+    build({}, incremental: true)
+    write("_layouts/shared.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("named.html")).to match(/class="back".*sea alone/m)
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")

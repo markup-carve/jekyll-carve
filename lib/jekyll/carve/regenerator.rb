@@ -192,8 +192,9 @@ module Jekyll
         return if entry.nil? || regenerator.disabled?
 
         report(regenerator, key, owner, target)
-        # An edge older metadata kept to this target would never settle.
-        entry["deps"].delete(target)
+        # An edge older metadata kept to this target would never settle. It
+        # may be a deleted layout, so its watch is kept like `forget`'s.
+        entry[KEPT] = (entry[KEPT] || []) | [target] if entry["deps"].delete(target)
         (entry[WATCH] ||= {})[target] = state(target)
       end
 
@@ -207,6 +208,8 @@ module Jekyll
       # source does not matter: retire each watch a page's previous render
       # reported that no page of the source reports any more.
       def reconcile(regenerator)
+        pages = regenerator.site.pages + regenerator.site.documents
+        live = pages.to_set { |page| page.url if page.respond_to?(:url) }
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
           next unless entry
@@ -214,6 +217,8 @@ module Jekyll
           watch = entry[WATCH].is_a?(Hash) ? entry[WATCH] : {}
           kept = entry[KEPT] || []
           owners = (entry[OWNERS] ||= {})
+          # A page whose URL changed must not hold its old watches.
+          owners.select! { |url, _| live.include?(url) }
           dropped = reports.flat_map do |(_, page), reported|
             owner = page.url
             previous = Array(owners[owner])
