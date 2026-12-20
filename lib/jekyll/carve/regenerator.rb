@@ -238,14 +238,31 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         protected = owners.values.flatten | kept
+        through = dropped.empty? ? [] : layout_links(layouts, dir_map)
         dropped.uniq.each do |path|
           next if protected.include?(path)
 
           candidates = hops(path)
+          next if candidates.intersect?(through)
           next if layouts.any? { |output, names| names.any? && layout_hop?(candidates, names, dir_map[output]) }
 
           watch.delete(path)
         end
+      end
+
+      # Every hop of the requested layout files' own symlinks: a dropped
+      # include a layout links through is still that layout's dependency.
+      def layout_links(layouts, dir_map)
+        layouts.flat_map do |output, names|
+          Array(dir_map[output]).product(names).flat_map do |dir, name|
+            base = File.join(dir, name)
+            Dir.children(File.dirname(base))
+               .select { |child| child.b.match?(/\A[^.].*\./n) && child.split(".")[0..-2].join(".") == File.basename(base) }
+               .flat_map { |child| hops(File.join(File.dirname(base), child)) }
+          rescue SystemCallError, ArgumentError, EncodingError
+            []
+          end
+        end.uniq
       end
 
       # The layout names a page requests, its own and each one's parent, down
