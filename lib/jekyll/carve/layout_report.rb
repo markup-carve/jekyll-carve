@@ -25,29 +25,16 @@ module Jekyll
 
     # Freeze reader choices before document hooks mutate the layout objects.
     class LayoutSelection
-      def initialize(site, layouts, baseline: nil, request: nil)
-        @baseline = baseline
+      def initialize(site, layouts)
+        @site = site
+        @layouts = layouts
         @choices = {}
-        if baseline
-          # Only walk the requested chain per document. Other names first
-          # supplied by document hooks use the pre-hook reader snapshot.
-          name = request
-          # A renderer override may have the same key as its site parent.
-          # Its initial choice is stored separately in the renderer report.
-          unless layouts.equal?(site.layouts)
-            inner = layouts[name] unless name.nil?
-            name = inner&.data&.fetch("layout", nil)
-          end
-          until name.nil? || @choices.key?(name)
-            layout = site.layouts[name]
-            @choices[name] = choice(site, layout)
-            break unless layout
+      end
 
-            name = layout.data["layout"]
-          end
-        else
-          @choices = layouts.transform_values { |layout| choice(site, layout) }
-        end
+      # A skipped document only needs its previous keys. Preserve the map
+      # for names first supplied by a hook only when rendering actually runs.
+      def before_hooks
+        @layouts = @layouts.dup
       end
 
       def choice(site, layout)
@@ -66,12 +53,9 @@ module Jekyll
 
       def inputs(names)
         names.to_h do |name|
-          [name, @choices.fetch(name) { @baseline&.fetch(name, nil) }]
+          state = @choices.fetch(name) { @choices[name] = choice(@site, @layouts[name]) }
+          [name, state]
         end
-      end
-
-      def fetch(name, default)
-        @choices.fetch(name, default)
       end
 
       # Unknown plugin keys may hold objects that Marshal cannot persist.
@@ -132,8 +116,11 @@ module Jekyll
         return registered | @active[key].keys if @active.key?(key)
 
         # A skipped dependency registered its own edges in an earlier build.
-        prior = @regenerator.metadata.dig(key, "deps") || []
-        registered | prior.map(&:to_s)
+        entry = @regenerator.metadata[key]
+        return registered unless entry
+
+        watched = entry.fetch(IncludeEdges::WATCH, {}).keys
+        registered | entry["deps"].map(&:to_s) | watched
       end
 
       def observed(key, path)
@@ -161,6 +148,10 @@ module Jekyll
 
       def dependency(path)
         @dependencies[path] = IncludeEdges.state(path) unless @dependencies.key?(path) || @files.key?(path)
+      end
+
+      def inclusion(path, state)
+        @dependencies[path] = state
       end
 
       def stage(entry, output)
@@ -239,6 +230,25 @@ module Jekyll
       end
     end
 
+    # Jekyll 4.4 shares a parsed Liquid template between documents.
+    # A later registration can see a newer file than the cached template.
+    module CachedPartial
+      def load_cached_partial(path, context)
+        site = context.registers[:site]
+        super.tap do |partial|
+          next unless site.incremental?
+
+          site.carve_inclusion(path, partial)
+        end
+      end
+    end
+
+    module CachedInclusion
+      def render(context)
+        super.tap { site.carve_inclusion(path, @template) if site.incremental? }
+      end
+    end
+
     module LayoutUse
       def place_in_layouts(content, payload, info)
         if site.carve_rendering?(document) && site.regenerator.carve_reporting?(document)
@@ -263,3 +273,6 @@ end
 Jekyll::Hooks.register %i[pages documents], :post_write do |document|
   document.site.carve_written(document) if document.site.respond_to?(:carve_written)
 end
+
+Jekyll::Tags::IncludeTag.prepend(Jekyll::Carve::CachedPartial)
+Jekyll::Inclusion.prepend(Jekyll::Carve::CachedInclusion) if defined?(Jekyll::Inclusion)

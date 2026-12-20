@@ -56,4 +56,76 @@ RSpec.describe "Incremental dependencies across renders" do
       end
     end
   end
+
+  it "tracks a Liquid header registered under a collection-prefixed page key" do
+    write("pg.crv", "---\ncollection: news\n---\n{% include header.html %}")
+    write("_includes/header.html", "old")
+    site("collections_dir" => "content").process
+    write("_includes/header.html", "new")
+    site("collections_dir" => "content").process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  it "remembers the shared template used before a file swap" do
+    Jekyll::Hooks.register :pages, :post_render do |page|
+      next unless page.site.config["cached_spec"]
+
+      source = page.site.in_source_dir("_includes/replacement.html")
+      File.rename(source, page.site.in_source_dir("_includes/header.html")) if File.exist?(source)
+    end
+    %w[a b].each { |name| write("#{name}.crv", "---\n---\n{% include header.html %}") }
+    write("_includes/header.html", "old")
+    write("_includes/replacement.html", "new")
+    %w[header replacement].each { |name| File.utime(1, 1, File.join(@source, "_includes/#{name}.html")) }
+    site("cached_spec" => true).process
+    site.process
+    %w[a b].each { |name| expect(File.read(File.join(@out, "#{name}.html"))).to include("new") }
+  end
+
+  it "checks a hook-supplied request after earlier pages change the map" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.sort_by!(&:name) if current.config["hook_map_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["hook_map_spec"]
+
+      if page.name == "a.md"
+        page.site.layouts["base"] = page.site.layouts["preferred"] || page.site.layouts["fallback"]
+      else
+        page.data["layout"] = "base"
+      end
+    end
+    write("a.md", "---\nregenerate: true\n---\nhello\n")
+    write("pg.crv", "---\n---\nhello\n")
+    write("_layouts/fallback.html", "<main>{{ content }}</main>")
+    site("hook_map_spec" => true).process
+    write("_layouts/preferred.html", "<article>{{ content }}</article>")
+    site("hook_map_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
+
+  it "preserves a skipped page's watched link in its consumer" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["skipped_spec"] && page.name == "a.crv"
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("a.crv"), page.site.in_source_dir("b.crv"))
+      page.content = File.read(page.site.in_source_dir("_includes/link.crv"))
+    end
+    write("a.crv", "---\n---\nhello\n")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n{{ _includes/link.crv }}")
+    write("_includes/one.crv", "old")
+    write("_includes/two.crv", "new")
+    path = File.join(@source, "_includes/link.crv")
+    File.symlink("one.crv", path)
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "skipped_spec" => true).process }
+    File.utime(1, 1, File.join(@source, "a.crv"))
+    site("skipped_spec" => true).process
+    File.symlink("two.crv", "#{path}.new")
+    File.rename("#{path}.new", path)
+    destinations.reverse_each do |dest|
+      site(dest, "skipped_spec" => true).process
+      expect(File.read(File.join(dest, "a.html"))).to include("new")
+    end
+  end
 end

@@ -567,7 +567,7 @@ module Jekyll
     module RetryBuild
       def render
         @carve_external ||= BuildDependencies.new(regenerator)
-        @carve_selection = nil
+        @carve_files = {}
         @carve_reports = {}.compare_by_identity
         super
       end
@@ -582,6 +582,21 @@ module Jekyll
 
       def carve_rendering?(page)
         @carve_document.equal?(page)
+      end
+
+      def carve_inclusion(path, partial)
+        # LiquidRenderer can wrap the same parsed template in several files.
+        template = partial.instance_variable_get(:@template) || partial
+        @carve_templates ||= {}.compare_by_identity
+        state = @carve_templates.fetch(template) { @carve_templates[template] = IncludeEdges.state(path) }
+        carve_layout_report(@carve_document).inclusion(path, state) if @carve_key
+      end
+
+      def carve_before_hooks(document)
+        return unless carve_rendering?(document)
+
+        @carve_initial.before_hooks
+        @carve_effective.before_hooks unless @carve_initial.equal?(@carve_effective)
       end
 
       def carve_dependency(key, path)
@@ -615,6 +630,7 @@ module Jekyll
         regenerator.carve_pending.clear
         return super unless incremental?
 
+        @carve_templates = nil
         @carve_external = BuildDependencies.new(regenerator)
         destination = IncludeEdges.resolve(dest)
         @carve_failed ||= Set.new
@@ -634,12 +650,6 @@ module Jekyll
       # same decision even after reconciliation advances the snapshots.
       def render_regenerated(document, payload)
         unless regenerator.disabled?
-          # Site hooks have finished. Document hooks may still replace
-          # individual aliases, so preserve the original reader selection.
-          unless @carve_selection
-            @carve_files = {}
-            @carve_selection = LayoutSelection.new(self, layouts)
-          end
           converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
           @carve_other_document = !converter
           return super unless converter
@@ -649,11 +659,12 @@ module Jekyll
           @carve_keys = [@carve_key, in_source_dir(document.relative_path)]
           if document.is_a?(Page) && document.path.is_a?(String) && !document.path.include?("\0")
             @carve_keys << in_source_dir(document.path)
+            @carve_keys << in_source_dir(config["collections_dir"], document.path) if document.data["collection"]
           end
           requested = document.data["layout"]
           @carve_requested = String.new(requested.to_s) unless requested.nil?
           initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
-          @carve_effective = LayoutSelection.new(self, initial, baseline: @carve_selection, request: @carve_requested)
+          @carve_effective = LayoutSelection.new(self, layouts)
           @carve_initial = initial.equal?(layouts) ? @carve_effective : LayoutSelection.new(self, initial)
           regenerator.check_carve_output(document, @carve_key)
         end
@@ -681,7 +692,10 @@ module Jekyll
         return result if disabled? || !(document.is_a?(Page) || document.is_a?(Document))
 
         result ||= site.carve_retry? || carve_pending.key?(document)
-        forget_carve_edges(document) if result
+        if result
+          site.carve_before_hooks(document)
+          forget_carve_edges(document)
+        end
         result
       end
 
