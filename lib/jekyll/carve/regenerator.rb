@@ -548,12 +548,32 @@ module Jekyll
       end
     end
 
+    # A failed process may have advanced metadata for any subset of the
+    # site, even when no output was written. Retry through a complete pass
+    # without rolling back plugin changes or already written files.
+    module RetryBuild
+      def process
+        @carve_retry = !!@carve_incomplete
+        @carve_incomplete = true
+        super.tap { @carve_incomplete = false }
+      ensure
+        @carve_retry = false
+      end
+
+      def carve_retry?
+        @carve_retry
+      end
+    end
+
     module CycleSafeRegenerator
       # A Carve page about to render settles its edges here, once per key and
       # build, before any render hook or Liquid registers edges.
       def regenerate?(document)
         result = super
-        forget_carve_edges(document) if result && !disabled? && (document.is_a?(Page) || document.is_a?(Document))
+        return result if disabled? || !(document.is_a?(Page) || document.is_a?(Document))
+
+        result ||= site.carve_retry?
+        forget_carve_edges(document) if result
         result
       end
 
@@ -602,5 +622,6 @@ module Jekyll
   end
 end
 
+Jekyll::Site.prepend(Jekyll::Carve::RetryBuild)
 Jekyll::Regenerator.prepend(Jekyll::Carve::CycleSafeRegenerator)
 Jekyll::LayoutReader.prepend(Jekyll::Carve::LayoutReadSnapshot)
