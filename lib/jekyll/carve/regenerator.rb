@@ -133,19 +133,23 @@ module Jekyll
         entry = regenerator.metadata[key]
         return unless entry
 
-        targets = Array(entry[TARGETS])
+        # Metadata written before `carve_targets` existed has no list; there
+        # an edge to a Carve file is taken for an include edge.
+        entry[TARGETS] ||= entry["deps"].select { |dep| carve_file&.call(dep) }
         gone, other = entry["deps"].reject { |dep| File.exist?(dep) }
-                                   .partition { |dep| targets.include?(dep) || carve_file&.call(dep) }
+                                   .partition { |dep| entry[TARGETS].include?(dep) }
         if stale?(key, entry)
           # A gone edge nobody can register again (a deleted layout) is kept,
           # as Jekyll's own reset would have kept it on this path.
           regenerator.add(key)
-          regenerator.metadata[key]["deps"] |= other
-          return
+          entry = regenerator.metadata[key]
+          entry["deps"] |= other
+        else
+          entry["deps"] -= gone
+          gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
+          entry[TARGETS] -= gone
         end
-
-        entry["deps"] -= gone
-        gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
+        entry[TARGETS] ||= []
       end
 
       def record(regenerator, key, target)
@@ -161,6 +165,8 @@ module Jekyll
         entry = regenerator.metadata[key]
         return if entry.nil? || regenerator.disabled?
 
+        # An edge older metadata kept to this target would never settle.
+        entry["deps"].delete(target)
         (entry[WATCH] ||= {})[target] = state(target)
       end
 

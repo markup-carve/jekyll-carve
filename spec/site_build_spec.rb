@@ -312,8 +312,8 @@ RSpec.describe "Carve includes in a site build" do
     metadata_file = File.join(@dir, "src", ".jekyll-metadata")
     metadata = Marshal.load(File.binread(metadata_file))
     metadata.each_value do |entry|
-      entry.delete("carve_owned")
-      entry.delete("carve_deps")
+      entry.delete("carve_targets")
+      entry.delete("carve_watch")
     end
     File.binwrite(metadata_file, Marshal.dump(metadata))
     File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
@@ -405,7 +405,7 @@ RSpec.describe "Carve includes in a site build" do
     build({}, incremental: true)
     metadata_file = File.join(@dir, "src", ".jekyll-metadata")
     metadata = Marshal.load(File.binread(metadata_file))
-    metadata.each_value { |entry| %w[carve_owned carve_deps].each { |field| entry.delete(field) } }
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
     File.binwrite(metadata_file, Marshal.dump(metadata))
     write("lc.crv", "---\nrender_with_liquid: false\n---\n\nchild alone\n")
     touch_later("lc.crv")
@@ -487,7 +487,7 @@ RSpec.describe "Carve includes in a site build" do
     build({}, incremental: true)
     metadata_file = File.join(@dir, "src", ".jekyll-metadata")
     metadata = Marshal.load(File.binread(metadata_file))
-    metadata.each_value { |entry| %w[carve_owned carve_deps].each { |field| entry.delete(field) } }
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
     File.binwrite(metadata_file, Marshal.dump(metadata))
     layout = File.join(@dir, "src", "_layouts", "plain.html")
     File.delete(layout)
@@ -600,6 +600,35 @@ RSpec.describe "Carve includes in a site build" do
     age_output("dropper.html")
     build({}, incremental: true)
     expect(output_aged?("dropper.html")).to be(true)
+  end
+
+  it "settles a deleted non-Carve fragment in metadata written before target tracking" do
+    write("_includes/plain.txt", "plain text\n")
+    write("txtpage.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/plain.txt }}\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    File.delete(File.join(@dir, "src", "_includes", "plain.txt"))
+    build({}, incremental: true)
+    age_output("txtpage.html")
+    build({}, incremental: true)
+    expect(output_aged?("txtpage.html")).to be(true)
+  end
+
+  it "keeps a deleted .crv layout edge when the page is edited in the same build" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("crvlaid.md", "---\nlayout: plain\n---\n\nfirst\n")
+    write("crvlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("crvlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nedited {{ _includes/frag.crv }}\n")
+    touch_later("crvlaid.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("crvlaid.html")).to include("class=\"back\"")
   end
 
   it "leaves a missing tilde include literal" do
