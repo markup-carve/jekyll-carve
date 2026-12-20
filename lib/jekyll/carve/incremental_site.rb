@@ -11,6 +11,8 @@ module Jekyll
         @carve_files = {}
         @carve_layout_states = {}
         @carve_graph = nil
+        @carve_writers = nil
+        @carve_unwritten = {}
         @carve_reports = {}.compare_by_identity
         super
       end
@@ -84,7 +86,22 @@ module Jekyll
       end
 
       def carve_written(page)
-        @carve_reports&.delete(page)&.written(page)
+        return unless @carve_reports
+
+        # A permalink can pass to another source and later return. Only the
+        # most recent writer may accept its snapshot at this path.
+        @carve_writers ||= OutputWriters.new(regenerator.metadata)
+        report = @carve_reports.delete(page)
+        @carve_writers.replace(page, report)
+      end
+
+      def carve_unwritten(report, key)
+        @carve_unwritten[key] = report
+      end
+
+      def carve_finish_writes
+        @carve_unwritten&.each_value { |report| report.unwritten(self) }
+        @carve_unwritten = nil
       end
 
       def carve_file_state(path)
@@ -136,7 +153,10 @@ module Jekyll
         end
         super
       ensure
-        @carve_graph&.after_render if document.output
+        if document.output && @carve_graph
+          @carve_graph.rendered(@carve_key, document) if @carve_key
+          @carve_graph.after_render
+        end
         @carve_other_document = @carve_keys = nil
         @carve_document = @carve_initial = @carve_requested = @carve_key = nil
       end

@@ -15,6 +15,8 @@ module Jekyll
         @changed = Set.new
         @covered = Set.new
         @paths = {}
+        @document_paths = {}.compare_by_identity
+        @converters = site.converters.grep(Jekyll::Carve::Converter)
         @tracked = {}
         @upstream = {}
         @checked = Set.new
@@ -37,6 +39,19 @@ module Jekyll
 
       def paths(key)
         @paths.fetch(key, []).sort
+      end
+
+      def rendered(key, document)
+        old = @document_paths[document]
+        return unless old
+
+        current = IncludeEdges.output_path(document)
+        return if old == current
+
+        @paths[key].delete(old)
+        @paths[key] << current
+        @document_paths[document] = current
+        changed(key)
       end
 
       def after_render
@@ -72,15 +87,20 @@ module Jekyll
 
       def collect(key, document)
         outputs = @site.regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
-        return unless outputs || document.extname == ".crv"
+        return unless outputs || @converters.any? { |converter| converter.matches(document.extname) }
 
         # Do not memoize another document's destination before its hooks.
         copy = document.clone(freeze: false)
         copy.instance_variable_set(:@renderer, nil)
         copy.instance_variable_set(:@destination, nil)
-        return if copy.is_a?(Document) && !copy.write?
+        if copy.is_a?(Document) && !copy.write?
+          hidden = @site.regenerator.metadata.dig(key, "carve_unwritten", @destination)
+          track(key, document, hidden) if hidden
+          return
+        end
 
         path = IncludeEdges.output_path(copy)
+        @document_paths[document] = path
         (@paths[key] ||= []) << path
         snapshot = outputs&.fetch(path, nil)
         unless snapshot && snapshot["destination"] == @destination
@@ -89,6 +109,10 @@ module Jekyll
         end
 
         @covered.add(key)
+        track(key, document, snapshot)
+      end
+
+      def track(key, document, snapshot)
         (@tracked[key] ||= []) << [snapshot, document]
         register(key, snapshot["includes"])
         register(key, snapshot["layout_files"])
@@ -126,6 +150,27 @@ module Jekyll
             pending << consumer if @stale.add?(consumer)
           end
         end
+      end
+    end
+  end
+end
+
+module Jekyll
+  module Carve
+    class OutputWriters
+      def initialize(metadata)
+        @owners = {}
+        metadata.each_value do |entry|
+          outputs = entry[IncludeEdges::OUTPUTS]
+          outputs&.each_key { |path| (@owners[path] ||= []) << outputs }
+        end
+      end
+
+      def replace(page, report)
+        path = IncludeEdges.output_path(page)
+        @owners.delete(path)&.each { |outputs| outputs.delete(path) }
+        outputs = report&.written(page)
+        @owners[path] = [outputs] if outputs
       end
     end
   end

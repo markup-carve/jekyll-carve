@@ -564,6 +564,11 @@ module Jekyll
     end
 
     module CycleSafeRegenerator
+      def write_metadata
+        site.carve_finish_writes unless disabled?
+        super
+      end
+
       # A Carve page about to render settles its edges here, once per key and
       # build, before any render hook or Liquid registers edges.
       def regenerate?(document)

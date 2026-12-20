@@ -341,4 +341,36 @@ RSpec.describe "Incremental dependencies across renders" do
     2.times { site("cached_priority_spec" => true).process }
     %w[a b].each { |name| expect(File.read(File.join(@out, "#{name}.html"))).to include("new") }
   end
+
+  it "invalidates earlier owners when two sources swap URLs and swap back" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["swap_urls_spec"]
+
+      pages = current.pages.sort_by(&:name)
+      pages.reverse! if current.config["swap_urls_spec"] == "reverse"
+      pages.each_with_index { |page, index| page.data["permalink"] = "/#{index}.html" }
+    end
+    %w[a b].each { |name| write("#{name}.crv", "---\n---\nbody #{name}\n") }
+    %w[normal reverse normal].each do |order|
+      site("swap_urls_spec" => order).process
+      expected = order == "normal" ? "a" : "b"
+      expect(File.read(File.join(@out, "0.html"))).to include("body #{expected}")
+    end
+  end
+
+  it "propagates newly available layouts on an unwritten document" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["hidden_layout_spec"]
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("pg.crv"), page.site.in_source_dir("_notes/n.crv"))
+      page.content = page.site.layouts.key?("late") ? "new" : "old"
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_notes/n.crv", "---\nlayout: late\n---\nhello\n")
+    config = { "hidden_layout_spec" => true, "collections" => { "notes" => { "output" => false } } }
+    site(**config).process
+    write("_layouts/late.html", "<main>{{ content }}</main>")
+    site(**config).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
 end

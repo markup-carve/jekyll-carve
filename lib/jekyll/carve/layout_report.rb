@@ -206,24 +206,38 @@ module Jekyll
         @external.rendered(@key, @dependencies, @files, page)
         @entry = entry
         @output = output
+        page.site.carve_unwritten(self, @key) if page.is_a?(Document) && !page.write?
       end
 
       def written(page)
         return unless @entry && @output == IncludeEdges.output_path(page)
 
         snapshots = (@entry[IncludeEdges::OUTPUTS] ||= {})
-        return snapshots.delete(@output) if @incomplete
+        return if @incomplete
 
+        snapshots[@output] = snapshot(IncludeEdges.resolve(page.site.dest))
+        @entry = nil
+        snapshots
+      end
+
+      def unwritten(site)
+        return unless @entry
+
+        destination = IncludeEdges.resolve(site.dest)
+        hidden = (@entry["carve_unwritten"] ||= {})
+        hidden[destination] = snapshot(destination)
+      end
+
+      def snapshot(destination)
         direct, indirect = @external.observations(@key, @dependencies, @files)
-        snapshots[@output] = {
-          "destination" => IncludeEdges.resolve(page.site.dest),
+        {
+          "destination" => destination,
           "raw" => @raw, "indirect" => indirect, "resolutions" => @resolutions,
           "source" => @entry["mtime"], "includes" => direct,
           "upstream" => @external.coverage(direct.keys | indirect.keys | @files.keys),
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
-        @entry = nil
       end
 
       def request(site, map, name, first: false)
