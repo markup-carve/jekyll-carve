@@ -128,4 +128,66 @@ RSpec.describe "Incremental dependencies across renders" do
       expect(File.read(File.join(dest, "a.html"))).to include("new")
     end
   end
+
+  it "invalidates a consumer before a dependency with a newly available layout renders" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.sort_by!(&:name) if current.config["consumer_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["consumer_spec"] && page.name == "a.crv"
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("a.crv"), page.site.in_source_dir("z.crv"))
+      page.content = page.site.layouts.key?("late") ? "new" : "old"
+    end
+    write("a.crv", "---\n---\nhello\n")
+    write("z.crv", "---\nlayout: late\n---\nhello\n")
+    site("consumer_spec" => true).process
+    write("_layouts/late.html", "<main>{{ content }}</main>")
+    site("consumer_spec" => true).process
+    expect(File.read(File.join(@out, "a.html"))).to include("new")
+  end
+
+  it "uses typed layout data keys even though placement stringifies them" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.first.data["layout"] = current.config["data_key_spec"] if current.config["data_key_spec"]
+    end
+    write("pg.crv", "---\n---\nvalue {{ layout.label }}\n")
+    write("_layouts/1.html", "---\nlabel: new\n---\n{{ content }}")
+    site("data_key_spec" => 1).process
+    site("data_key_spec" => "1").process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  it "records only direct page edges in a chain" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["chain_spec"]
+
+      index = page.name.to_i
+      next if index == 19
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir(page.name), page.site.in_source_dir("#{index + 1}.crv"))
+    end
+    20.times { |index| write("#{index}.crv", "---\n---\nhello\n") }
+    build = site("chain_spec" => true)
+    build.process
+    count = build.regenerator.metadata.values.sum do |entry|
+      entry.fetch("carve_outputs", {}).values.sum { |snapshot| snapshot["includes"].size + snapshot["indirect"].size }
+    end
+    expect(count).to eq(19)
+  end
+
+  it "compares parent settings from before the document hook" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      page.site.layouts["wrapper"].data["layout"] = "shell" if page.site.config["wrapper_spec"]
+    end
+    write("pg.crv", "---\nlayout: child\n---\nhello\n")
+    write("_layouts/child.html", "---\nlayout: wrapper\n---\n{{ content }}")
+    write("_layouts/wrapper.html", "{{ content }}")
+    write("_layouts/shell.html", "<main>{{ content }}</main>")
+    site("wrapper_spec" => true).process
+    output = File.join(@out, "pg.html")
+    File.utime(1, 1, output)
+    site("wrapper_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
 end

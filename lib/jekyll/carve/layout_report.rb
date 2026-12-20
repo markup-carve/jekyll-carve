@@ -34,7 +34,8 @@ module Jekyll
       # A skipped document only needs its previous keys. Preserve the map
       # for names first supplied by a hook only when rendering actually runs.
       def before_hooks
-        @layouts = @layouts.dup
+        @layouts.each { |name, layout| @choices[name] = choice(@site, layout) unless @choices.key?(name) }
+        @layouts = {}
       end
 
       def choice(site, layout)
@@ -90,37 +91,43 @@ module Jekyll
         active.merge!(dependencies).merge!(files)
       end
 
-      def reachable(root, direct, files)
+      def observations(root, direct, files)
         states = direct.merge(files)
-        pending = states.keys << root
+        @edges[root]&.each_key { |path| states[path] = observed(root, path) unless states.key?(path) }
+        inputs = states.except(*files.keys)
+        pending = states.keys
         seen = Set.new
         until pending.empty?
           key = pending.pop
           next unless seen.add?(key)
 
-          targets(key, root).each do |path|
+          next if @active.key?(key) || @regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
+
+          targets(key).each do |path|
             next if path == root || states.key?(path)
 
             states[path] = observed(key, path)
             pending << path
           end
         end
-        states.except(*files.keys)
+        [inputs, states.except(*files.keys, *inputs.keys)]
       end
 
       private
 
-      def targets(key, root)
+      def targets(key)
         registered = @edges.fetch(key, {}).keys
-        return registered if key == root
-        return registered | @active[key].keys if @active.key?(key)
 
         # A skipped dependency registered its own edges in an earlier build.
         entry = @regenerator.metadata[key]
         return registered unless entry
 
         watched = entry.fetch(IncludeEdges::WATCH, {}).keys
-        registered | entry["deps"].map(&:to_s) | watched
+        prior = entry["deps"].filter_map do |path|
+          path = path.to_path if path.respond_to?(:to_path)
+          path if path.is_a?(String)
+        end
+        registered | prior | watched
       end
 
       def observed(key, path)
@@ -139,6 +146,8 @@ module Jekyll
         @key = key
         @external = external
         @requested = requested
+        @site_renderer = site.carve_site_renderer?
+        @raw = site.carve_raw_request
         @rules = {}
         @files = {}
         @inputs = {}
@@ -166,8 +175,11 @@ module Jekyll
         snapshots = (@entry[IncludeEdges::OUTPUTS] ||= {})
         return snapshots.delete(@output) if @incomplete
 
+        direct, indirect = @external.observations(@key, @dependencies, @files)
         snapshots[@output] = {
-          "source" => @entry["mtime"], "includes" => @external.reachable(@key, @dependencies, @files),
+          "destination" => IncludeEdges.resolve(page.site.dest), "site_renderer" => @site_renderer,
+          "raw" => @raw, "indirect" => indirect,
+          "source" => @entry["mtime"], "includes" => direct,
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
@@ -195,14 +207,14 @@ module Jekyll
         @rules[@name] = layout.instance_variable_get(:@carve_layout_filter) || @rules[@name] if @name
         path, seen = layout.instance_variable_get(:@carve_read_state)
         if path
-          @files[path] = seen
+          @files[path] = site.carve_layout_state(path, seen)
           canonical = layout.instance_variable_get(:@carve_reader_name)
           if canonical
             selection = site.carve_layout_inputs([canonical])
             @inputs.merge!(selection) if selection[canonical]&.fetch("file") == [path, seen]
           end
         elsif layout.respond_to?(:path) && layout.path
-          @files[layout.path] = IncludeEdges.state(layout.path)
+          @files[layout.path] = site.carve_layout_state(layout.path, IncludeEdges.state(layout.path))
         end
         request(site, site.layouts, layout.data["layout"])
       end
@@ -245,7 +257,8 @@ module Jekyll
 
     module CachedInclusion
       def render(context)
-        super.tap { site.carve_inclusion(path, @template) if site.incremental? }
+        @carve_state ||= [IncludeEdges.state(path)] if site.incremental?
+        super.tap { site.carve_inclusion(path, @template, @carve_state.first) if @carve_state }
       end
     end
 

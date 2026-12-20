@@ -1,0 +1,143 @@
+# frozen_string_literal: true
+
+module Jekyll
+  module Carve
+    # A failed process may have advanced metadata for any subset of the
+    # site, even when no output was written. Retry through a complete pass
+    # without rolling back plugin changes or already written files.
+    module RetryBuild
+      def render
+        @carve_external ||= BuildDependencies.new(regenerator)
+        @carve_files = {}
+        @carve_layout_states = {}
+        @carve_graph = nil
+        @carve_reports = {}.compare_by_identity
+        super
+      end
+
+      def carve_layout_inputs(names)
+        @carve_effective.inputs(names)
+      end
+
+      def carve_initial_inputs(names)
+        @carve_initial.inputs(names)
+      end
+
+      def carve_rendering?(page)
+        @carve_document.equal?(page)
+      end
+
+      def carve_layout_state(path, seen)
+        @carve_layout_states.fetch(path) { @carve_layout_states[path] = seen }
+      end
+
+      def carve_site_renderer?
+        @carve_initial.equal?(@carve_effective)
+      end
+
+      def carve_raw_request
+        @carve_raw
+      end
+
+      def carve_dependent?(key)
+        @carve_graph ||= OutputGraph.new(self)
+        @carve_graph.stale?(key)
+      end
+
+      def carve_inclusion(path, partial, seen = nil)
+        # LiquidRenderer can wrap the same parsed template in several files.
+        template = partial.instance_variable_get(:@template) || partial
+        @carve_templates ||= {}.compare_by_identity
+        state = @carve_templates.fetch(template) { @carve_templates[template] = seen || IncludeEdges.state(path) }
+        carve_layout_report(@carve_document).inclusion(path, state) if @carve_key
+      end
+
+      def carve_before_hooks(document)
+        return unless carve_rendering?(document)
+
+        @carve_initial.before_hooks
+        @carve_effective.before_hooks unless @carve_initial.equal?(@carve_effective)
+      end
+
+      def carve_dependency(key, path)
+        return unless @carve_external && key
+
+        path = path.to_path if path.respond_to?(:to_path)
+        return unless path.is_a?(String)
+
+        key = key.to_path if key.respond_to?(:to_path)
+        if @carve_keys&.include?(key)
+          carve_layout_report(@carve_document).dependency(path)
+        else
+          @carve_external.register(key, path, probe: !@carve_other_document)
+        end
+      end
+
+      def carve_layout_report(page)
+        @carve_reports ||= {}.compare_by_identity
+        @carve_reports[page] ||= LayoutReport.new(@carve_requested, self, @carve_external, @carve_key)
+      end
+
+      def carve_written(page)
+        @carve_reports&.delete(page)&.written(page)
+      end
+
+      def carve_file_state(path)
+        @carve_files.fetch(path) { @carve_files[path] = IncludeEdges.state(path) }
+      end
+
+      def process
+        regenerator.carve_pending.clear
+        return super unless incremental?
+
+        @carve_templates = nil
+        @carve_external = BuildDependencies.new(regenerator)
+        destination = IncludeEdges.resolve(dest)
+        @carve_failed ||= Set.new
+        @carve_retry = @carve_incomplete || @carve_failed.include?(destination)
+        @carve_failed.add(destination)
+        @carve_incomplete = true
+        super.tap do
+          @carve_failed.delete(destination)
+          @carve_incomplete = false
+        end
+      ensure
+        @carve_external = nil
+        @carve_retry = false
+      end
+
+      # Only decide freshness at render time. The write pass must use the
+      # same decision even after reconciliation advances the snapshots.
+      def render_regenerated(document, payload)
+        unless regenerator.disabled?
+          converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
+          @carve_other_document = !converter
+          return super unless converter
+
+          @carve_document = document
+          @carve_key = converter.include_edges_key(document)
+          @carve_keys = [@carve_key, in_source_dir(document.relative_path)]
+          if document.is_a?(Page) && document.path.is_a?(String) && !document.path.include?("\0")
+            @carve_keys << in_source_dir(document.path)
+            @carve_keys << in_source_dir(config["collections_dir"], document.path) if document.data["collection"]
+          end
+          requested = document.data["layout"]
+          @carve_requested = String.new(requested.to_s) unless requested.nil?
+          @carve_raw = LayoutSelection.key(requested)
+          initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
+          @carve_effective = LayoutSelection.new(self, layouts)
+          @carve_initial = initial.equal?(layouts) ? @carve_effective : LayoutSelection.new(self, initial)
+          regenerator.check_carve_output(document, @carve_key)
+        end
+        super
+      ensure
+        @carve_other_document = @carve_keys = nil
+        @carve_document = @carve_initial = @carve_requested = @carve_key = nil
+      end
+
+      def carve_retry?
+        @carve_retry
+      end
+    end
+  end
+end
