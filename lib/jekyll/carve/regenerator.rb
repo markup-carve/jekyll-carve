@@ -212,23 +212,25 @@ module Jekyll
         live = pages.to_set { |page| page.url if page.respond_to?(:url) }
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
-          next unless entry
-
-          watch = entry[WATCH].is_a?(Hash) ? entry[WATCH] : {}
-          kept = entry[KEPT] || []
-          owners = (entry[OWNERS] ||= {})
-          # A page whose URL changed must not hold its old watches.
-          owners.select! { |url, _| live.include?(url) }
-          dropped = reports.flat_map do |(_, page), reported|
-            owner = page.url
-            previous = Array(owners[owner])
-            owners[owner] = reported.select { |path| watch.key?(path) && !kept.include?(path) }
-            previous - owners[owner]
-          end
-          still = owners.values.flatten
-          dropped.each { |path| watch.delete(path) unless still.include?(path) || kept.include?(path) }
+          retire(entry, reports, live) if entry
         end
         regenerator.carve_reports.clear
+      end
+
+      def retire(entry, reports, live)
+        kept = entry[KEPT] || []
+        owners = (entry[OWNERS] ||= {})
+        # A page whose URL changed no longer reports for its old one.
+        gone = owners.keys.reject { |url| live.include?(url) }
+        dropped = gone.flat_map { |url| owners.delete(url) }
+        reports.each do |(_, page), reported|
+          previous = Array(owners[page.url])
+          owners[page.url] = reported.to_a - kept
+          dropped.concat(previous - owners[page.url])
+        end
+        still = owners.values.flatten
+        watch = entry[WATCH]
+        dropped.each { |path| watch.delete(path) unless still.include?(path) || kept.include?(path) } if watch.is_a?(Hash)
       end
 
       # A file no page renders (a fragment, a layout) is re-added only by a

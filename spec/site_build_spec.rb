@@ -763,6 +763,67 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("named.html")).to match(/class="back".*sea alone/m)
   end
 
+  def with_variants(source, parts)
+    generator = Class.new(Jekyll::Generator) do
+      define_method(:generate) do |site|
+        original = site.pages.find { |page| page.name == source }
+        site.pages.delete(original)
+        parts.each do |name, part|
+          page = Jekyll::Page.new(site, site.source, "", source)
+          page.data["part"] = part
+          page.data["permalink"] = "/#{name}.html"
+          site.pages << page
+        end
+      end
+    end
+    yield
+  ensure
+    Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+  end
+
+  it "keeps a symlink watch a skipped page still reads" do
+    write("_store/first.crv", "first body\n")
+    link = File.join(@dir, "src", "_includes", "link.crv")
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), link)
+    write("_includes/viaone.crv", "one\n\n{{ link.crv }}\n")
+    write("_includes/plain.crv", "plain\n")
+    write("skip.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    parts = { "s1" => "viaone", "s2" => "viaone" }
+    with_variants("skip.crv", parts) do
+      build({}, incremental: true)
+      expect(output("s1.html")).to include("first body")
+      File.delete(link)
+      File.delete(File.join(@dir, "out", "s2.html"))
+      build({}, incremental: true)
+      parts["s2"] = "plain"
+      File.delete(File.join(@dir, "out", "s2.html"))
+      build({}, incremental: true)
+      write("_store/second.crv", "second body\n")
+      File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+      build({}, incremental: true)
+      expect(output("s1.html")).to include("second body")
+    end
+  end
+
+  it "retires the watches of a generated page whose URL changed" do
+    write("_includes/withleaf.crv", "bee\n\n{{ moved-leaf.crv }}\n")
+    write("renamed.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    parts = { "old" => "withleaf" }
+    with_variants("renamed.crv", parts) do
+      build({}, incremental: true)
+      parts.delete("old")
+      parts["new"] = "withleaf"
+      write("_includes/withleaf.crv", "bee alone\n")
+      touch_later("_includes/withleaf.crv")
+      build({}, incremental: true)
+      expect(output("new.html")).to include("bee alone")
+      write("_includes/moved-leaf.crv", "leaf\n")
+      age_output("new.html")
+      build({}, incremental: true)
+      expect(output_aged?("new.html")).to be(true)
+    end
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")
