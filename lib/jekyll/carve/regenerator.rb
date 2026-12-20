@@ -245,9 +245,9 @@ module Jekyll
         requested = layouts.to_h { |output, names| [output, [names.select { |name| layout_key?(name) }, now(dir_map[output])]] }
         through = layout_links(requested, scans)
         dropped.each do |path|
-          candidates = hops(path)
-          next if (candidates - [resolve(path)]).intersect?(through)
+          next if linked_through?(path, through)
 
+          candidates = hops(path)
           next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
 
           watch.delete(path)
@@ -265,29 +265,66 @@ module Jekyll
         dirs&.flat_map { |dir| [dir, File.join(resolve(dir.chomp("/")), "")] }&.uniq
       end
 
-      # Every hop of the requested layout files' own symlinks but the file
-      # they finally reach: a dropped include whose chain shares one of them
-      # (a file or directory link) still steers that layout.
-      # `scans` caches each lookup for one reconcile.
+      # What steers the requested layout files: every file or directory
+      # link their paths pass through and the file they reach, each at its
+      # real location. `scans` caches each lookup for one reconcile.
       def layout_links(requested, scans)
         requested.values.flat_map do |names, dirs|
           Array(dirs).product(names).flat_map do |dir, name|
-            scans[[dir, name]] ||= layout_file_hops(File.join(dir, name))
+            scans[[dir, name]] ||= layout_file_links(File.join(dir, name))
           end
         end.uniq
       end
 
-      def layout_file_hops(base)
+      def layout_file_links(base)
         parent = File.dirname(base)
         stem = File.basename(base)
         Dir.children(parent)
            .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
            .flat_map do |child|
-             file = File.join(parent, child)
-             hops(file) - [resolve(file)]
+             found, reached = links(File.join(parent, child))
+             found + [reached]
            end
       rescue SystemCallError, ArgumentError, EncodingError
         []
+      end
+
+      # A dropped include steers a layout when the layout leads through it
+      # or both lead through one link; a plain file both merely reach is no
+      # tie, as Jekyll's own mtime check covers it.
+      def linked_through?(path, through)
+        return false if through.empty?
+
+        found, = links(path)
+        _, parent = links(File.dirname(path))
+        through.include?(File.join(parent, File.basename(path))) || found.intersect?(through)
+      end
+
+      # The symlinks (files and directories) `path` passes through, each at
+      # its real location, and the location it reaches, resolved component by
+      # component in file system order (`..` after a link is its target's).
+      def links(path)
+        found = []
+        parts = path.split("/")
+        current = "/"
+        until parts.empty?
+          part = parts.shift
+          next if part.empty? || part == "."
+          next current = File.dirname(current) if part == ".."
+
+          step = File.join(current, part)
+          if File.symlink?(step) && found.size < 40
+            found << step
+            target = File.readlink(step)
+            parts = target.split("/") + parts
+            current = "/" if target.start_with?("/")
+          else
+            current = step
+          end
+        end
+        [found, current]
+      rescue SystemCallError, ArgumentError, EncodingError
+        [[], path]
       end
 
       # The layout names a page requests, its own and each one's parent, down
