@@ -920,6 +920,24 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("desty.html")).to include("later aitch")
   end
 
+  it "builds incrementally beside a static .crv file in a collection" do
+    write("_notes/static.crv", "plain text, no front matter\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
+  end
+
+  it "keeps a watch on a missing layout in a layouts subdirectory" do
+    write("_includes/k.crv", "kay\n\n{{ ../_layouts/parts/absent4.crv }}\n")
+    write("subdir.crv", "---\nlayout: parts/absent4\nrender_with_liquid: false\n---\n\n{{ _includes/k.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/k.crv", "kay alone\n")
+    touch_later("_includes/k.crv")
+    build({}, incremental: true)
+    write("_layouts/parts/absent4.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("subdir.html")).to match(/class="back".*kay alone/m)
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")

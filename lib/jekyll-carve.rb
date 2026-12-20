@@ -156,7 +156,9 @@ module Jekyll
         live = Hash.new { |hash, key| hash[key] = Set.new }
         layouts = Hash.new { |hash, key| hash[key] = Set.new }
         (site.pages + site.documents).each do |page|
-          key = page.respond_to?(:destination) && include_edges_key(page)
+          next unless page.is_a?(Jekyll::Page) || page.is_a?(Jekyll::Document)
+
+          key = include_edges_key(page)
           next unless key
 
           live[key] << Jekyll::Carve::IncludeEdges.output_path(page)
@@ -169,9 +171,9 @@ module Jekyll
       # down to the first that is missing.
       def layout_chain(site, name)
         names = []
-        while name.is_a?(String) && !names.include?(name)
-          names << name
-          name = site.layouts[name]&.data&.fetch("layout", nil)
+        until name.nil? || names.include?(name.to_s)
+          names << name.to_s
+          name = site.layouts[name.to_s]&.data&.fetch("layout", nil)
         end
         names
       end

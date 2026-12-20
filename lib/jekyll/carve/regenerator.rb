@@ -238,10 +238,16 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         dropped.each do |path|
-          next if still.include?(path) || kept.include?(path) || layouts.include?(File.basename(path, ".*"))
+          next if still.include?(path) || kept.include?(path) || layout_file?(path, layouts)
 
           watch.delete(path)
         end
+      end
+
+      # Named like a requested layout, subdirectories included.
+      def layout_file?(path, layouts)
+        stem = path.delete_suffix(File.extname(path))
+        layouts.any? { |name| stem.end_with?("/#{name}") }
       end
 
       # A page's output path under the destination, whatever the root is.
