@@ -1167,6 +1167,21 @@ RSpec.describe "Carve includes in a site build" do
     expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
   end
 
+  it "retires a dropped layout-named include watch when the site lies under a symlinked directory" do
+    FileUtils.mkdir_p(File.join(@dir, "real"))
+    File.symlink(File.join(@dir, "real"), File.join(@dir, "linked"))
+    @dir = File.join(@dir, "linked")
+    write("_layouts/default.html", "<main>{{ content }}</main>\n")
+    write("_store/one.crv", "one body\n")
+    write("_store/two.crv", "two body\n")
+    FileUtils.mkdir_p(File.join(@dir, "src", "_includes"))
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), File.join(@dir, "src", "_includes", "default.crv"))
+    aged = drop_and_age("default.crv")
+    relink("_includes/default.crv", File.join(@dir, "src", "_store", "two.crv"))
+    build({}, incremental: true)
+    expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
+  end
+
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
     FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
     File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))

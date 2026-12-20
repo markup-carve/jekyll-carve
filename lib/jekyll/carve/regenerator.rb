@@ -226,7 +226,8 @@ module Jekyll
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
         dir_map = (entry[LAYOUT_DIRS] ||= {})
-        dirs = layout_dirs(reports.first[0][1].site)
+        site = reports.first[0][1].site
+        dirs = layout_dirs(site)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
           layouts[output] = layout_chain(page)
@@ -243,9 +244,10 @@ module Jekyll
         return if dropped.empty?
 
         requested = layouts.to_h { |output, names| [output, [names.select { |name| layout_key?(name) }, now(dir_map[output])]] }
-        through = layout_links(requested, scans)
+        above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
+        through = layout_links(requested, scans) - above
         dropped.each do |path|
-          next if linked_through?(path, through)
+          next if linked_through?(path, through, above)
 
           candidates = hops(path)
           next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
@@ -291,13 +293,14 @@ module Jekyll
 
       # A dropped include steers a layout when the layout leads through it
       # or both lead through one link; a plain file both merely reach is no
-      # tie, as Jekyll's own mtime check covers it.
-      def linked_through?(path, through)
+      # tie, as Jekyll's own mtime check covers it, and neither are the links
+      # `above` the site source or theme root, which every path shares.
+      def linked_through?(path, through, above = [])
         return false if through.empty?
 
         found, = links(path)
         _, parent = links(File.dirname(path))
-        through.include?(File.join(parent, File.basename(path))) || found.intersect?(through)
+        through.include?(File.join(parent, File.basename(path))) || (found - above).intersect?(through)
       end
 
       # The symlinks (files and directories) `path` passes through, each at
