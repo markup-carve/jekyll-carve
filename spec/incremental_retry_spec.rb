@@ -153,4 +153,42 @@ RSpec.describe "Incremental output freshness" do
     build.process
     expect(File.read(File.join(@out, "frag.crv"))).to eq("new\n")
   end
+
+  it "compares a render hook's fallback against the original reader selection" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["fallback_spec"]
+
+      page.site.layouts["default"] ||= page.site.layouts["alternate"]
+    end
+    write("_layouts/alternate.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: default\n---\nhello\n")
+    site("fallback_spec" => true).process
+    output = File.join(@out, "pg.html")
+    File.utime(1, 1, output)
+    site("fallback_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
+
+  %w[replace select].each do |operation|
+    it "keeps reader rules when a hook uses #{operation} on the layout map" do
+      Jekyll::Hooks.register :site, :post_read do |current|
+        next unless current.config["map_spec"] == operation
+
+        current.exclude << "default.crv"
+        loaded = Jekyll::LayoutReader.new(current).read
+        if operation == "replace"
+          current.layouts.replace(loaded)
+        else
+          current.layouts = loaded.select { true }
+        end
+      end
+      write("_layouts/default.crv", "<main>{{ content }}</main>")
+      drop_include("map_spec" => operation)
+      output = File.join(@out, "notes/pg.html")
+      File.utime(1, 1, output)
+      link("_includes/x.crv", "_store/missing.crv")
+      site("map_spec" => operation).process
+      expect(File.mtime(output)).to eq(Time.at(1))
+    end
+  end
 end

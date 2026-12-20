@@ -210,9 +210,7 @@ module Jekyll
         return unless owner && regenerator.respond_to?(:carve_reports)
 
         report = regenerator.carve_reports[[key, owner]]
-        return unless report
-
-        report.add(target)
+        return unless report&.add?(target)
         regenerator.carve_inputs(report)[target] = state(target)
       end
 
@@ -240,21 +238,21 @@ module Jekyll
         filters = (entry[LAYOUT_FILTERS] ||= {})
         site = reports.first[0][1].site
         dirs = layout_dirs(site)
-        filter = site.layouts.instance_variable_get(:@carve_layout_filter)
+        filter = site.instance_variable_get(:@carve_layout_filter)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
+          layouts[output] = layout_chain(page)
           if !page.is_a?(Document) || page.write?
             snapshots = (entry[OUTPUTS] ||= {})
             snapshots[output] = {
               "includes" => regenerator.carve_inputs(reported),
-              "layouts" => layout_inputs(page)
+              "layouts" => site.carve_layout_inputs(layouts[output], aliases: true)
             }
           end
-          layouts[output] = layout_chain(page)
           dir_map[output] = dirs
-          filters[output] = ([filter] + layouts[output].filter_map do |name|
-            site.layouts[name]&.instance_variable_get(:@carve_layout_filter)
-          end).uniq
+          filters[output] = layouts[output].map do |name|
+            site.layouts[name]&.instance_variable_get(:@carve_layout_filter) || filter
+          end.uniq
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           previous - owners[output]
@@ -373,15 +371,6 @@ module Jekyll
           name = page.site.layouts[name.to_s]&.data&.fetch("layout", nil)
         end
         names
-      end
-
-      # Compare the selected objects, including missing parents. A second
-      # reader pass can be merged into the first or replace it entirely.
-      def layout_inputs(page, names = layout_chain(page))
-        names.to_h do |name|
-          layout = page.site.layouts[name]
-          [name, layout&.instance_variable_get(:@carve_read_state)]
-        end
       end
 
       # The directories Jekyll reads layouts from, as written and resolved.
@@ -571,7 +560,7 @@ module Jekyll
 
         filter = IncludeEdges.layout_filter(site)
         super.tap do |layouts|
-          layouts.instance_variable_set(:@carve_layout_filter, filter)
+          site.instance_variable_set(:@carve_layout_filter, filter)
           layouts.each_value do |layout|
             next if layout.instance_variable_defined?(:@carve_read_state)
 
@@ -586,6 +575,26 @@ module Jekyll
     # site, even when no output was written. Retry through a complete pass
     # without rolling back plugin changes or already written files.
     module RetryBuild
+      # Compare the same phase on both builds, even if a document hook
+      # later adds a fallback alias to the site's layout map.
+      def render
+        if incremental?
+          @carve_selection = layouts.dup
+          @carve_names = @carve_selection.invert
+        end
+        super
+      end
+
+      def carve_layout_inputs(names, aliases: false)
+        selection = @carve_selection || layouts
+        if aliases && @carve_names
+          names = names | names.filter_map { |name| @carve_names[layouts[name]] }
+        end
+        names.to_h do |name|
+          [name, selection[name]&.instance_variable_get(:@carve_read_state)]
+        end
+      end
+
       def process
         regenerator.carve_pending.clear
         @carve_retry = !!@carve_incomplete
@@ -643,7 +652,7 @@ module Jekyll
 
           path = IncludeEdges.output_path(document)
           snapshot = outputs[path]
-          changed = snapshot ? output_changed?(snapshot, document) : entry[IncludeEdges::OWNERS]&.key?(path)
+          changed = snapshot ? output_changed?(snapshot) : entry[IncludeEdges::OWNERS]&.key?(path)
           carve_pending[document] = true if changed
         end
       end
@@ -652,11 +661,11 @@ module Jekyll
         @carve_pending ||= {}.compare_by_identity
       end
 
-      def output_changed?(snapshot, document)
+      def output_changed?(snapshot)
         # A render hook may have supplied the layout. Check those names
         # against today's reader before the hook has had a chance to run.
         layouts = snapshot["layouts"]
-        return true unless layouts && layouts == IncludeEdges.layout_inputs(document, layouts.keys)
+        return true unless layouts && layouts == site.carve_layout_inputs(layouts.keys)
 
         snapshot["includes"].any? { |path, seen| !IncludeEdges.state(path).eql?(seen) }
       end
