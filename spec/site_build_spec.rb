@@ -775,6 +775,20 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("documents/doc.html")).to include("late body")
   end
 
+  it "rebuilds a page each time an include it still names comes back" do
+    write("returns.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/comes.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/comes.crv", "here once\n")
+    build({}, incremental: true)
+    expect(output("returns.html")).to include("here once")
+    File.delete(File.join(@dir, "src", "_includes", "comes.crv"))
+    build({}, incremental: true)
+    build({}, incremental: true)
+    write("_includes/comes.crv", "here again\n")
+    build({}, incremental: true)
+    expect(output("returns.html")).to include("here again")
+  end
+
   it "keeps a watch another page from the same source still reports" do
     write("_includes/one.crv", "first fragment\n\n{{ leaf.crv }}\n")
     write("_includes/two.crv", "second fragment\n")

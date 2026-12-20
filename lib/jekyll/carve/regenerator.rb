@@ -149,6 +149,11 @@ module Jekyll
           entry[GUESSED] = entry["deps"].select { |dep| carve_file&.call(dep) }
           entry[TARGETS] = []
         end
+        # Watches from before ownership tracking have no known origin.
+        if entry[WATCH].is_a?(Hash) && !entry.key?(OWNERS)
+          entry[KEPT] = (entry[KEPT] || []) | entry[WATCH].keys
+          entry[OWNERS] = {}
+        end
         guessed = entry[GUESSED] || []
         gone, other = entry["deps"].reject { |dep| File.exist?(dep) }
                                    .partition { |dep| entry[TARGETS].include?(dep) || guessed.include?(dep) }
@@ -209,13 +214,14 @@ module Jekyll
           watch = entry[WATCH].is_a?(Hash) ? entry[WATCH] : {}
           kept = entry[KEPT] || []
           owners = (entry[OWNERS] ||= {})
-          dropped = reports.flat_map do |(_, owner), reported|
+          dropped = reports.flat_map do |(_, page), reported|
+            owner = page.url
             previous = Array(owners[owner])
             owners[owner] = reported.select { |path| watch.key?(path) && !kept.include?(path) }
             previous - owners[owner]
           end
           still = owners.values.flatten
-          dropped.each { |path| watch.delete(path) unless still.include?(path) }
+          dropped.each { |path| watch.delete(path) unless still.include?(path) || kept.include?(path) }
         end
         regenerator.carve_reports.clear
       end
@@ -277,7 +283,7 @@ module Jekyll
         super
       end
 
-      # Include paths reported per [metadata key, page URL] during this build.
+      # Include paths reported per [metadata key, page] during this build.
       def carve_reports
         @carve_reports ||= {}
       end

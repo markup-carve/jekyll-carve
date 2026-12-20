@@ -142,10 +142,10 @@ module Jekyll
       def open_include_report(document)
         regenerator = document.site&.regenerator
         key = include_edges_key(document)
-        owner = include_owner(document)
-        return if key.nil? || owner.nil? || !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
+        return if key.nil? || !document.respond_to?(:url) || !regenerator.respond_to?(:carve_reports)
+        return if regenerator.disabled?
 
-        regenerator.carve_reports[[key, owner]] = Set.new
+        regenerator.carve_reports[[key, document]] = Set.new
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -556,7 +556,7 @@ module Jekyll
         target = lexical_target(root, dependency)
         return unless regenerator.respond_to?(:metadata) && target
 
-        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target, include_owner(document))
+        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target, document)
       end
 
       # The directive's path inside the root, symlinks not followed, or nil.
@@ -572,7 +572,7 @@ module Jekyll
         regenerator = document.site&.regenerator
         return unless target && regenerator.respond_to?(:carve_reports)
 
-        Jekyll::Carve::IncludeEdges.report(regenerator, regenerator_key(document), include_owner(document), target)
+        Jekyll::Carve::IncludeEdges.report(regenerator, regenerator_key(document), document, target)
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
@@ -589,12 +589,7 @@ module Jekyll
 
         key = regenerator_key(document)
         # A self-edge adds nothing: Jekyll checks the page's own mtime anyway.
-        Jekyll::Carve::IncludeEdges.record(regenerator, key, target, include_owner(document)) unless key == target
-      end
-
-      # Tells apart pages generated from one source (see IncludeEdges.reconcile).
-      def include_owner(document)
-        document.url if document.respond_to?(:url)
+        Jekyll::Carve::IncludeEdges.record(regenerator, key, target, document) unless key == target
       end
 
       # The path Jekyll's regenerator files this page under. For a page that is
