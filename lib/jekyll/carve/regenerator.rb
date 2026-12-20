@@ -566,7 +566,7 @@ module Jekyll
     # without rolling back plugin changes or already written files.
     module RetryBuild
       def render
-        @carve_external ||= BuildDependencies.new
+        @carve_external ||= BuildDependencies.new(regenerator)
         @carve_selection = nil
         @carve_reports = {}.compare_by_identity
         super
@@ -615,7 +615,7 @@ module Jekyll
         regenerator.carve_pending.clear
         return super unless incremental?
 
-        @carve_external = BuildDependencies.new
+        @carve_external = BuildDependencies.new(regenerator)
         destination = IncludeEdges.resolve(dest)
         @carve_failed ||= Set.new
         @carve_retry = @carve_incomplete || @carve_failed.include?(destination)
@@ -647,7 +647,9 @@ module Jekyll
           @carve_document = document
           @carve_key = converter.include_edges_key(document)
           @carve_keys = [@carve_key, in_source_dir(document.relative_path)]
-          @carve_keys << in_source_dir(document.path) if document.is_a?(Page) && document.path
+          if document.is_a?(Page) && document.path.is_a?(String) && !document.path.include?("\0")
+            @carve_keys << in_source_dir(document.path)
+          end
           requested = document.data["layout"]
           @carve_requested = String.new(requested.to_s) unless requested.nil?
           initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts

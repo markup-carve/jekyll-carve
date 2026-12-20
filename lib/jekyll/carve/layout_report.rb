@@ -32,13 +32,18 @@ module Jekyll
           # Only walk the requested chain per document. Other names first
           # supplied by document hooks use the pre-hook reader snapshot.
           name = request
+          # A renderer override may have the same key as its site parent.
+          # Its initial choice is stored separately in the renderer report.
+          unless layouts.equal?(site.layouts)
+            inner = layouts[name] unless name.nil?
+            name = inner&.data&.fetch("layout", nil)
+          end
           until name.nil? || @choices.key?(name)
-            layout = layouts[name]
+            layout = site.layouts[name]
             @choices[name] = choice(site, layout)
             break unless layout
 
             name = layout.data["layout"]
-            layouts = site.layouts
           end
         else
           @choices = layouts.transform_values { |layout| choice(site, layout) }
@@ -83,7 +88,9 @@ module Jekyll
     # Registrations outside the active Carve render may be site hooks or
     # transitively reachable edges. Defer unrelated pages' file probes.
     class BuildDependencies
-      def initialize
+      def initialize(regenerator)
+        @regenerator = regenerator
+        @active = {}
         @edges = {}
         @known = {}
       end
@@ -94,22 +101,45 @@ module Jekyll
         @known[target] = IncludeEdges.state(target) if probe && !@known.key?(target)
       end
 
-      def reachable(root, direct)
-        states = direct.dup
-        pending = direct.keys << root
+      def rendered(key, dependencies, files)
+        active = (@active[key] ||= {})
+        active.merge!(dependencies).merge!(files)
+      end
+
+      def reachable(root, direct, files)
+        states = direct.merge(files)
+        pending = states.keys << root
         seen = Set.new
         until pending.empty?
           key = pending.pop
           next unless seen.add?(key)
 
-          @edges[key]&.each_key do |path|
+          targets(key, root).each do |path|
             next if path == root || states.key?(path)
 
-            states[path] = @known.fetch(path) { @known[path] = IncludeEdges.state(path) }
+            states[path] = observed(key, path)
             pending << path
           end
         end
-        states
+        states.except(*files.keys)
+      end
+
+      private
+
+      def targets(key, root)
+        registered = @edges.fetch(key, {}).keys
+        return registered if key == root
+        return registered | @active[key].keys if @active.key?(key)
+
+        # A skipped dependency registered its own edges in an earlier build.
+        prior = @regenerator.metadata.dig(key, "deps") || []
+        registered | prior.map(&:to_s)
+      end
+
+      def observed(key, path)
+        return @active[key][path] if @active[key]&.key?(path)
+
+        @known.fetch(path) { @known[path] = IncludeEdges.state(path) }
       end
     end
 
@@ -134,6 +164,7 @@ module Jekyll
       end
 
       def stage(entry, output)
+        @external.rendered(@key, @dependencies, @files)
         @entry = entry
         @output = output
       end
@@ -145,7 +176,7 @@ module Jekyll
         return snapshots.delete(@output) if @incomplete
 
         snapshots[@output] = {
-          "source" => @entry["mtime"], "includes" => @external.reachable(@key, @dependencies),
+          "source" => @entry["mtime"], "includes" => @external.reachable(@key, @dependencies, @files),
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
