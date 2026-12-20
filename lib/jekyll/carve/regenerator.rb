@@ -131,6 +131,8 @@ module Jekyll
       GUESSED = "carve_guessed"
       OWNERS = "carve_owners"
       KEPT = "carve_kept"
+      # Dropped watches kept for a layout tie, re-checked at each reconcile.
+      TIED = "carve_tied"
       LAYOUTS = "carve_layouts"
       LAYOUT_DIRS = "carve_layout_dirs"
       LAYOUT_FILTERS = "carve_layout_filters"
@@ -211,8 +213,9 @@ module Jekyll
 
       # After every page rendered, so the order of pages generated from one
       # source does not matter: retire each watch a page's previous render
-      # reported that no page of the source reports any more. A page that
-      # left the build keeps its list: its output may come back unrendered.
+      # reported, or one kept earlier for a layout tie, that no page of the
+      # source reports any more. A page that left the build keeps its list:
+      # its output may come back unrendered.
       # A watch on a layout file a page's last render requested is never
       # retired, as Jekyll cannot register a missing layout.
       def reconcile(regenerator)
@@ -246,7 +249,7 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         protected = owners.values.flatten | kept
-        dropped = dropped.uniq - protected
+        dropped = (dropped.uniq | (Array(entry.delete(TIED)) & watch.keys)) - protected
         return if dropped.empty?
 
         requested = layouts.to_h do |output, names|
@@ -254,14 +257,16 @@ module Jekyll
         end
         above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
         through = layout_links(requested, scans) - above
-        dropped.each do |path|
-          next if linked_through?(path, through, above)
+        tied = dropped.select do |path|
+          next true if linked_through?(path, through, above)
 
           candidates = hops(path)
-          next if requested.values.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
+          next true if requested.values.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
 
           watch.delete(path)
+          false
         end
+        entry[TIED] = tied unless tied.empty?
       end
 
       # A name `LayoutReader` could produce: relative, no `.`/`..` segment.

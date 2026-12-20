@@ -1133,6 +1133,64 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
   end
 
+  it "re-checks a watch kept for a layout tie and retires it once the tie is gone" do
+    write("_store/d1/default.crv", "<main>{{ content }}</main>\n")
+    write("_store/d1/other.crv", "other\n")
+    write("_y/one.crv", "one\n")
+    write("_y/two.crv", "two\n")
+    File.symlink(File.join(@dir, "src", "_store", "d1"), File.join(@dir, "src", "_store", "active"))
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts"))
+    File.symlink(File.join(@dir, "src", "_store", "active", "default.crv"), File.join(@dir, "src", "_layouts", "default.crv"))
+    File.symlink(File.join(@dir, "src", "_store", "active", "other.crv"), File.join(@dir, "src", "_includes", "x.crv"))
+    drop_and_age("x.crv")
+    rebuilt = %w[one.crv two.crv one.crv].map do |name|
+      age_output("notes/pg.html")
+      relink("_includes/x.crv", File.join(@dir, "src", "_y", name))
+      build({}, incremental: true)
+      !output_aged?("notes/pg.html")
+    end
+    expect(rebuilt).to eq([true, false, false])
+    expect(output("notes/pg.html")).to match(/<main>.*frag alone/m)
+  end
+
+  it "keeps a re-checked layout tie watch while the tie holds" do
+    write("_store/d1/default.crv", "<main>{{ content }}</main>\n")
+    write("_store/d2/default.crv", "<main class=\"back\">{{ content }}</main>\n")
+    write("_store/d1/other.crv", "other\n")
+    File.symlink(File.join(@dir, "src", "_store", "d1"), File.join(@dir, "src", "_store", "active"))
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts"))
+    File.symlink(File.join(@dir, "src", "_store", "active", "default.crv"), File.join(@dir, "src", "_layouts", "default.crv"))
+    File.symlink(File.join(@dir, "src", "_store", "active", "other.crv"), File.join(@dir, "src", "_includes", "x.crv"))
+    drop_and_age("x.crv")
+    write("_includes/frag.crv", "frag again\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    same = File.mtime(File.join(@dir, "src", "_store", "d1", "default.crv"))
+    File.utime(same, same, File.join(@dir, "src", "_store", "d2", "default.crv"))
+    relink("_store/active", File.join(@dir, "src", "_store", "d2"))
+    build({}, incremental: true)
+    expect(output("notes/pg.html")).to match(/class="back".*frag again/m)
+  end
+
+  it "retires a watch kept for a file link tie once the include leaves the link" do
+    write("_store/one.crv", "<main>{{ content }}</main>\n")
+    write("_y/one.crv", "one\n")
+    write("_y/two.crv", "two\n")
+    active = File.join(@dir, "src", "_store", "active.crv")
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), active)
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts"))
+    File.symlink(active, File.join(@dir, "src", "_layouts", "default.crv"))
+    File.symlink(active, File.join(@dir, "src", "_includes", "x.crv"))
+    drop_and_age("x.crv")
+    rebuilt = %w[one.crv two.crv one.crv].map do |name|
+      age_output("notes/pg.html")
+      relink("_includes/x.crv", File.join(@dir, "src", "_y", name))
+      build({}, incremental: true)
+      !output_aged?("notes/pg.html")
+    end
+    expect(rebuilt).to eq([true, false, false])
+  end
+
   it "keeps a dropped include watch on the plain file a layout link reaches" do
     write("_store/one.crv", "<main>{{ content }}</main>\n")
     write("_store/two.crv", "<main class=\"back\">{{ content }}</main>\n")
