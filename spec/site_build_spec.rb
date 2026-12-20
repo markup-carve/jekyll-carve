@@ -197,6 +197,483 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("b.html")).to be(true)
   end
 
+  it "rebuilds a page once after its include is deleted, then skips it" do
+    write("pg.crv", "---\nrender_with_liquid: false\n---\n\npage\n\n{{ inc.crv }}\n")
+    write("inc.crv", "---\nrender_with_liquid: false\n---\n\ninc body\n")
+    build({}, incremental: true)
+    expect(output("pg.html")).to include("inc body")
+    File.delete(File.join(@dir, "src", "inc.crv"))
+    age_output("pg.html")
+    build({}, incremental: true)
+    expect(output_aged?("pg.html")).to be(false)
+    expect(output("pg.html")).to include("{{ inc.crv }}")
+    age_output("pg.html")
+    build({}, incremental: true)
+    expect(output_aged?("pg.html")).to be(true)
+    write("inc.crv", "---\nrender_with_liquid: false\n---\n\ninc back\n")
+    build({}, incremental: true)
+    expect(output("pg.html")).to include("inc back")
+    age_output("pg.html")
+    build({}, incremental: true)
+    expect(output_aged?("pg.html")).to be(true)
+  end
+
+  it "drops a transitive include edge once an edit removed it and the file is gone" do
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\nalpha\n\n{{ b.crv }}\n")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta\n\n{{ c.crv }}\n")
+    write("c.crv", "---\nrender_with_liquid: false\n---\n\ngamma\n")
+    build({}, incremental: true)
+    expect(output("a.html")).to include("gamma")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta alone\n")
+    touch_later("b.crv")
+    File.delete(File.join(@dir, "src", "c.crv"))
+    build({}, incremental: true)
+    expect(output("a.html")).to include("beta alone")
+    expect(output("a.html")).not_to include("gamma")
+    age_output("a.html")
+    build({}, incremental: true)
+    expect(output_aged?("a.html")).to be(true)
+  end
+
+  it "rebuilds a page once a missing include of a nested child appears" do
+    write("top.crv", "---\nrender_with_liquid: false\n---\n\n{{ deep/kid.crv }}\n")
+    write("deep/kid.crv", "kid\n\n{{ leaf.crv }}\n")
+    build({}, incremental: true)
+    age_output("top.html")
+    build({}, incremental: true)
+    expect(output_aged?("top.html")).to be(true)
+    write("deep/leaf.crv", "leaf arrived\n")
+    build({}, incremental: true)
+    expect(output("top.html")).to include("leaf arrived")
+  end
+
+  it "keeps a Liquid include edge when the Carve edges are replaced" do
+    write("_includes/note.html", "liquid note\n")
+    write("mix.crv", "---\n---\n\n{% include note.html %}\n\n{% raw %}{{ _includes/frag.crv }}{% endraw %}\n")
+    build({}, incremental: true)
+    expect(output("mix.html")).to include("liquid note", "fragment body")
+    write("_includes/frag.crv", "fragment edited\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("mix.html")).to include("fragment edited")
+    write("_includes/note.html", "liquid edited\n")
+    touch_later("_includes/note.html")
+    build({}, incremental: true)
+    expect(output("mix.html")).to include("liquid edited")
+  end
+
+  it "rebuilds a page once after an excluded fragment is deleted and re-created" do
+    write("uses.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
+    build({}, incremental: true)
+    write("_includes/frag.crv", "fragment again\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("uses.html")).to include("fragment again")
+    age_output("uses.html")
+    build({}, incremental: true)
+    expect(output_aged?("uses.html")).to be(true)
+  end
+
+  it "rebuilds an includer when a part from an unwritten collection changes" do
+    config_parts = { "parts" => { "output" => false } }
+    write("_parts/part.crv", "---\nrender_with_liquid: false\n---\n\npart body\n")
+    write("usespart.crv", "---\nrender_with_liquid: false\n---\n\n{{ _parts/part.crv }}\n")
+    build_with(config_parts)
+    write("_parts/part.crv", "---\nrender_with_liquid: false\n---\n\npart edited\n")
+    touch_later("_parts/part.crv")
+    build_with(config_parts)
+    expect(output("usespart.html")).to include("part edited")
+    build_with(config_parts)
+    expect(output("usespart.html")).to include("part edited")
+  end
+
+  it "rebuilds a page once a non-text include is repaired" do
+    write("fixme.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    File.binwrite(File.join(@dir, "src", "_includes", "frag.crv"), "bad \xFF\xFE bytes\n".b)
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("fixme.html")).to include("{{ _includes/frag.crv }}")
+    age_output("fixme.html")
+    build({}, incremental: true)
+    expect(output_aged?("fixme.html")).to be(true)
+    write("_includes/frag.crv", "fragment repaired\n")
+    touch_later("_includes/frag.crv")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("fixme.html")).to include("fragment repaired")
+  end
+
+  it "takes over include edges persisted before ownership tracking" do
+    write("old.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value do |entry|
+      entry.delete("carve_targets")
+      entry.delete("carve_watch")
+    end
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
+    build({}, incremental: true)
+    age_output("old.html")
+    build({}, incremental: true)
+    expect(output_aged?("old.html")).to be(true)
+  end
+
+  it "rebuilds a page once an unreadable include is made readable" do
+    write("perm.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    fragment = File.join(@dir, "src", "_includes", "frag.crv")
+    File.chmod(0o000, fragment)
+    skip "running with permission overrides" if File.readable?(fragment)
+    build({}, incremental: true)
+    expect(output("perm.html")).to include("{{ _includes/frag.crv }}")
+    File.chmod(0o644, fragment)
+    build({}, incremental: true)
+    expect(output("perm.html")).to include("fragment body")
+  end
+
+  it "settles after a change behind a symlink that leads outside the root" do
+    outside = File.join(@dir, "elsewhere")
+    FileUtils.mkdir_p(outside)
+    File.symlink(outside, File.join(@dir, "src", "link"))
+    write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ link/gone.crv }}\n")
+    build({}, incremental: true)
+    File.write(File.join(outside, "gone.crv"), "outside\n")
+    build({}, incremental: true)
+    expect(output("linked.html")).to include("{{ link/gone.crv }}")
+    age_output("linked.html")
+    build({}, incremental: true)
+    expect(output_aged?("linked.html")).to be(true)
+  end
+
+  it "keeps a dependency another pre_render hook registered on the first build" do
+    write("_data/info.yml", "name: one\n")
+    write("dataful.crv", "---\nrender_with_liquid: false\n---\n\ndata page\n")
+    data_file = File.join(@dir, "src", "_data", "info.yml")
+    hook = proc do |document|
+      next unless document.relative_path == "dataful.crv"
+
+      document.site.regenerator.add_dependency(document.site.in_source_dir("dataful.crv"), data_file)
+    end
+    Jekyll::Hooks.register :pages, :pre_render, priority: :high, &hook
+    begin
+      build({}, incremental: true)
+      age_output("dataful.html")
+      write("_data/info.yml", "name: two\n")
+      touch_later("_data/info.yml")
+      build({}, incremental: true)
+      expect(output_aged?("dataful.html")).to be(false)
+    ensure
+      Jekyll::Hooks.instance_variable_get(:@registry)[:pages][:pre_render].delete(hook)
+    end
+  end
+
+  it "keeps a hook dependency when the page and its include change together" do
+    write("_data/info.yml", "name: one\n")
+    write("both.crv", "---\nrender_with_liquid: false\n---\n\nboth\n\n{{ _includes/frag.crv }}\n")
+    data_file = File.join(@dir, "src", "_data", "info.yml")
+    hook = proc do |document|
+      next unless document.relative_path == "both.crv"
+
+      document.site.regenerator.add_dependency(document.site.in_source_dir("both.crv"), data_file)
+    end
+    Jekyll::Hooks.register :pages, :pre_render, priority: :high, &hook
+    begin
+      build({}, incremental: true)
+      write("both.crv", "---\nrender_with_liquid: false\n---\n\nboth edited\n\n{{ _includes/frag.crv }}\n")
+      write("_includes/frag.crv", "fragment edited\n")
+      touch_later("both.crv")
+      touch_later("_includes/frag.crv")
+      build({}, incremental: true)
+      age_output("both.html")
+      write("_data/info.yml", "name: two\n")
+      touch_later("_data/info.yml")
+      build({}, incremental: true)
+      expect(output_aged?("both.html")).to be(false)
+    ensure
+      Jekyll::Hooks.instance_variable_get(:@registry)[:pages][:pre_render].delete(hook)
+    end
+  end
+
+  it "retires a legacy transitive edge that is no longer read once its file is deleted" do
+    write("lp.crv", "---\nrender_with_liquid: false\n---\n\n{{ lc.crv }}\n")
+    write("lc.crv", "---\nrender_with_liquid: false\n---\n\nchild\n\n{{ ll.crv }}\n")
+    write("ll.crv", "---\nrender_with_liquid: false\n---\n\nleaf\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    write("lc.crv", "---\nrender_with_liquid: false\n---\n\nchild alone\n")
+    touch_later("lc.crv")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "ll.crv"))
+    build({}, incremental: true)
+    age_output("lp.html")
+    build({}, incremental: true)
+    expect(output_aged?("lp.html")).to be(true)
+  end
+
+  it "settles after a target appears behind a dangling symlink that leaves the root" do
+    File.symlink(File.join(@dir, "nowhere"), File.join(@dir, "src", "_dangling"))
+    write("dang.crv", "---\nrender_with_liquid: false\n---\n\n{{ _dangling/x.crv }}\n")
+    build({}, incremental: true)
+    FileUtils.mkdir_p(File.join(@dir, "nowhere"))
+    File.write(File.join(@dir, "nowhere", "x.crv"), "outside\n")
+    build({}, incremental: true)
+    expect(output("dang.html")).to include("{{ _dangling/x.crv }}")
+    age_output("dang.html")
+    build({}, incremental: true)
+    expect(output_aged?("dang.html")).to be(true)
+  end
+
+  it "keeps a posts hook dependency when the post and its include change together" do
+    write("_data/info.yml", "name: one\n")
+    data_file = File.join(@dir, "src", "_data", "info.yml")
+    hook = proc { |document| document.site.regenerator.add_dependency(document.path, data_file) }
+    Jekyll::Hooks.register :posts, :pre_render, &hook
+    begin
+      build({}, incremental: true)
+      write("_posts/2026-01-01-post.crv", "---\nrender_with_liquid: false\n---\n\nedited\n\n{{ ../_includes/frag.crv }}\n")
+      write("_includes/frag.crv", "fragment edited\n")
+      touch_later("_posts/2026-01-01-post.crv")
+      touch_later("_includes/frag.crv")
+      build({}, incremental: true)
+      age_output("2026/01/01/post.html")
+      write("_data/info.yml", "name: two\n")
+      touch_later("_data/info.yml")
+      build({}, incremental: true)
+      expect(output_aged?("2026/01/01/post.html")).to be(false)
+    ensure
+      Jekyll::Hooks.instance_variable_get(:@registry)[:posts][:pre_render].delete(hook)
+    end
+  end
+
+  it "watches a dangling symlink whose target stays inside the root" do
+    write("_store/real.crv", "real body\n")
+    File.symlink(File.join(@dir, "src", "_store", "real.crv"), File.join(@dir, "src", "_includes", "alias.crv"))
+    write("aliased.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/alias.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_store", "real.crv"))
+    build({}, incremental: true)
+    expect(output("aliased.html")).to include("{{ _includes/alias.crv }}")
+    write("_store/real.crv", "real again\n")
+    build({}, incremental: true)
+    expect(output("aliased.html")).to include("real again")
+  end
+
+  it "rebuilds a page once a symlink that left the root is repaired" do
+    outside = File.join(@dir, "far.crv")
+    File.write(outside, "far body\n")
+    write("rep.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    fragment = File.join(@dir, "src", "_includes", "frag.crv")
+    File.delete(fragment)
+    File.symlink(outside, fragment)
+    build({}, incremental: true)
+    expect(output("rep.html")).to include("{{ _includes/frag.crv }}")
+    File.delete(fragment)
+    write("_includes/frag.crv", "fragment local\n")
+    build({}, incremental: true)
+    expect(output("rep.html")).to include("fragment local")
+  end
+
+  it "rebuilds a page whose layout comes back after a legacy migration" do
+    write("_layouts/plain.html", "<main>{{ content }}</main>\n")
+    write("laid.crv", "---\nlayout: plain\n---\n\nlaid out\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    layout = File.join(@dir, "src", "_layouts", "plain.html")
+    File.delete(layout)
+    build({}, incremental: true)
+    build({}, incremental: true)
+    write("_layouts/plain.html", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("laid.html")).to include("class=\"back\"")
+  end
+
+  it "keeps every variant's edges when generated pages share one source" do
+    write("_includes/one.crv", "first fragment\n")
+    write("_includes/two.crv", "second fragment\n")
+    write("variant.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    generator = Class.new(Jekyll::Generator) do
+      def generate(site)
+        original = site.pages.find { |page| page.name == "variant.crv" }
+        site.pages.delete(original)
+        %w[one two].each do |part|
+          page = Jekyll::Page.new(site, site.source, "", "variant.crv")
+          page.data["part"] = part
+          page.data["permalink"] = "/#{part}.html"
+          site.pages << page
+        end
+      end
+    end
+    begin
+      build({}, incremental: true)
+      expect(output("one.html")).to include("first fragment")
+      expect(output("two.html")).to include("second fragment")
+      File.delete(File.join(@dir, "out", "two.html"))
+      build({}, incremental: true)
+      write("_includes/one.crv", "first edited\n")
+      touch_later("_includes/one.crv")
+      build({}, incremental: true)
+      expect(output("one.html")).to include("first edited")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
+  it "keeps a layout watch when a watched include appears first" do
+    write("_layouts/plain.html", "<main>{{ content }}</main>\n")
+    write("twowatch.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/later.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_layouts", "plain.html"))
+    build({}, incremental: true)
+    write("_includes/later.crv", "later body\n")
+    build({}, incremental: true)
+    expect(output("twowatch.html")).to include("later body")
+    write("_layouts/plain.html", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("twowatch.html")).to include("class=\"back\"", "later body")
+  end
+
+  it "still forces a full rebuild after Regenerator#clear" do
+    write("cleared.crv", "---\nrender_with_liquid: false\n---\n\ncleared\n")
+    build({}, incremental: true)
+    config = Jekyll.configuration(
+      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+      "quiet" => true, "carve" => { "includes" => true }
+    )
+    site = Jekyll::Site.new(config)
+    site.regenerator.clear
+    expect(site.regenerator.metadata).to be_empty
+    age_output("cleared.html")
+    site.process
+    expect(output_aged?("cleared.html")).to be(false)
+  end
+
+  it "rebuilds a page whose layout comes back after it was deleted along with a page edit" do
+    write("_layouts/plain.html", "<main>{{ content }}</main>\n")
+    write("edited.crv", "---\nlayout: plain\n---\n\nfirst\n")
+    build({}, incremental: true)
+    write("edited.crv", "---\nlayout: plain\n---\n\nsecond\n")
+    touch_later("edited.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.html"))
+    build({}, incremental: true)
+    write("_layouts/plain.html", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("edited.html")).to include("class=\"back\"", "second")
+  end
+
+  it "settles a watch on a child that is no longer rendered" do
+    write("pg2.crv", "---\nrender_with_liquid: false\n---\n\n{{ kid2.crv }}\n")
+    write("kid2.crv", "---\nrender_with_liquid: false\n---\n\nkid\n\n{{ leaf2.crv }}\n")
+    build({}, incremental: true)
+    config = lambda do
+      Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+        "quiet" => true, "exclude" => ["kid2.crv"], "carve" => { "includes" => true }
+      )
+    end
+    Jekyll::Site.new(config.call).process
+    write("leaf2.crv", "leaf\n")
+    Jekyll::Site.new(config.call).process
+    Jekyll::Site.new(config.call).process
+    age_output("pg2.html")
+    Jekyll::Site.new(config.call).process
+    expect(output_aged?("pg2.html")).to be(true)
+  end
+
+  it "retires an unresolved include watch once the page drops the directive" do
+    write("dropper.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/never.crv }}\n")
+    build({}, incremental: true)
+    write("dropper.crv", "---\nrender_with_liquid: false\n---\n\nno include\n")
+    touch_later("dropper.crv")
+    build({}, incremental: true)
+    write("_includes/never.crv", "now here\n")
+    age_output("dropper.html")
+    build({}, incremental: true)
+    expect(output_aged?("dropper.html")).to be(true)
+  end
+
+  it "settles a deleted non-Carve fragment in metadata written before target tracking" do
+    write("_includes/plain.txt", "plain text\n")
+    write("txtpage.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/plain.txt }}\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    File.delete(File.join(@dir, "src", "_includes", "plain.txt"))
+    build({}, incremental: true)
+    age_output("txtpage.html")
+    build({}, incremental: true)
+    expect(output_aged?("txtpage.html")).to be(true)
+  end
+
+  it "keeps a deleted .crv layout edge when the page is edited in the same build" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("crvlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("crvlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nedited {{ _includes/frag.crv }}\n")
+    touch_later("crvlaid.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("crvlaid.html")).to match(/class="back".*edited/m)
+  end
+
+  it "keeps a deleted .crv layout edge from older metadata across a page edit" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("oldlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nfirst\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    write("oldlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nsecond\n")
+    touch_later("oldlaid.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("oldlaid.html")).to match(/class="back".*second/m)
+  end
+
+  it "does not watch an include that an edit dropped in the build that deleted it" do
+    write("dropdel.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("dropdel.crv", "---\nrender_with_liquid: false\n---\n\nplain now\n")
+    touch_later("dropdel.crv")
+    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
+    build({}, incremental: true)
+    write("_includes/frag.crv", "fragment back\n")
+    age_output("dropdel.html")
+    build({}, incremental: true)
+    expect(output_aged?("dropdel.html")).to be(true)
+  end
+
+  it "leaves a missing tilde include literal" do
+    write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
+    build({}, incremental: true)
+    expect(output("tilde.html")).to include("{{ ~nobody-here.crv }}")
+  end
+
+  def build_with(collections)
+    config = Jekyll.configuration(
+      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+      "quiet" => true, "collections" => collections, "carve" => { "includes" => true }
+    )
+    Jekyll::Site.new(config).process
+  end
+
   it "walks a dependency cycle persisted in the metadata without recursing forever" do
     %w[x.crv y.crv z.crv].each { |name| write(name, "#{name}\n") }
     site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"),

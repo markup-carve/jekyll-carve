@@ -131,6 +131,12 @@ module Jekyll
         @lint_settings = nil
       end
 
+      # The metadata key whose edges are settled before this document renders
+      # (see Jekyll::Carve::IncludeEdges), or nil when it is not a Carve page.
+      def include_edges_key(document)
+        regenerator_key(document) if matches(document.extname)
+      end
+
       # The containment root configured under `carve.include_root`, or nil when
       # `carve.includes` is off.
       #
@@ -515,10 +521,32 @@ module Jekyll
                              "#{page}: #{suppressed} further include warnings suppressed"
         end
         Array(result[:dependencies]).each do |dependency|
-          next unless dependency[:read] && dependency[:file]
-
-          register_dependency(document, File.join(root, dependency[:file].to_s))
+          if dependency[:read] && dependency[:file]
+            register_dependency(document, File.join(root, dependency[:file].to_s))
+          else
+            watch_unresolved_include(document, root, dependency)
+          end
         end
+      end
+
+      # Rebuild the page once an include that did not resolve is created or
+      # changed (a directory, unreadable or non-text target is watched too).
+      #
+      # The engine reports the directive as written, relative to the file that
+      # holds it. A path outside the root is not watched: containment would
+      # refuse it anyway. One inside it is watched even when a symlink leads
+      # out, so repairing the link rebuilds the page; a change out there costs
+      # one rebuild at most. Pathname, not File.expand_path, so a leading `~`
+      # stays part of the path as it is for the engine.
+      def watch_unresolved_include(document, root, dependency)
+        regenerator = document.site&.regenerator
+        return unless regenerator.respond_to?(:metadata) && dependency[:path] && dependency[:from]
+
+        base = Pathname.new(root.to_s).cleanpath
+        target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
+        return unless target.start_with?(File.join(base.to_s, ""))
+
+        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target)
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
@@ -535,7 +563,7 @@ module Jekyll
 
         key = regenerator_key(document)
         # A self-edge adds nothing: Jekyll checks the page's own mtime anyway.
-        regenerator.add_dependency(key, target) unless key == target
+        Jekyll::Carve::IncludeEdges.record(regenerator, key, target) unless key == target
       end
 
       # The path Jekyll's regenerator files this page under. For a page that is
