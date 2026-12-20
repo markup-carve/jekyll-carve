@@ -100,4 +100,57 @@ RSpec.describe "Incremental output freshness" do
     site("second_pass_spec" => true).process
     expect(File.read(File.join(@out, "notes/pg.html"))).to include('class="second"')
   end
+
+  it "lets forced documents choose their permalink during rendering" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      doc.data["permalink"] = "/hooked/" if doc.site.config["hooked_spec"]
+    end
+    write("_notes/pg.crv", "---\nregenerate: true\n---\nhello\n")
+    2.times { site("hooked_spec" => true).process }
+    expect(File.read(File.join(@out, "hooked/index.html"))).to include("hello")
+    expect(File).not_to exist(File.join(@out, "notes/pg.html"))
+  end
+
+  it "skips an unchanged page whose hook supplies the layout" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      page.data["layout"] = "default" if page.site.config["hook_layout_spec"]
+    end
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\n---\nhello\n")
+    site("hook_layout_spec" => true).process
+    output = File.join(@out, "pg.html")
+    File.utime(1, 1, output)
+    site("hook_layout_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
+
+  it "retires a watch excluded by a replacement layout map" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["replace_spec"]
+
+      current.exclude << "default.crv"
+      current.layouts = Jekyll::LayoutReader.new(current).read
+    end
+    write("_layouts/default.crv", "<main>{{ content }}</main>")
+    drop_include("replace_spec" => true)
+    output = File.join(@out, "notes/pg.html")
+    File.utime(1, 1, output)
+    link("_includes/x.crv", "_store/missing.crv")
+    site("replace_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
+
+  it "retries static writes for fragments visited before a strict failure" do
+    write("frag.crv", "old\n")
+    write("pg.crv", "---\nrender_with_liquid: false\n---\n{{ frag.crv }}\n")
+    write("bad.crv", "---\n---\nok\n")
+    build = site("carve" => { "lint" => "strict", "includes" => true })
+    build.process
+    write("frag.crv", "new\n")
+    write("bad.crv", "---\n---\n[x](#nope)\n")
+    expect { build.process }.to raise_error(Jekyll::Errors::FatalException)
+    write("bad.crv", "---\n---\nfixed\n")
+    build.process
+    expect(File.read(File.join(@out, "frag.crv"))).to eq("new\n")
+  end
 end
