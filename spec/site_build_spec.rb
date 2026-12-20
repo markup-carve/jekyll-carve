@@ -1015,6 +1015,22 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("twodest.html")).to include("dest leaf")
   end
 
+  it "rebuilds a page once a directory symlink moves to hard-linked copies of its include" do
+    write("_a/shared.crv", "shared\n\n{{ leaf.crv }}\n")
+    write("_a/leaf.crv", "leaf from a\n")
+    write("_b/leaf.crv", "leaf from b\n")
+    File.link(File.join(@dir, "src", "_a", "shared.crv"), File.join(@dir, "src", "_b", "shared.crv"))
+    lib = File.join(@dir, "src", "_includes", "lib")
+    File.symlink(File.join(@dir, "src", "_a"), lib)
+    write("hardlinked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/lib/shared.crv }}\n")
+    build({}, incremental: true)
+    expect(output("hardlinked.html")).to include("leaf from a")
+    File.delete(lib)
+    File.symlink(File.join(@dir, "src", "_b"), lib)
+    build({}, incremental: true)
+    expect(output("hardlinked.html")).to include("leaf from b")
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")

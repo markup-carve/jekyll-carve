@@ -282,7 +282,7 @@ module Jekyll
       def output_path(page)
         dest = page.site.dest
         relative = page.destination(dest).delete_prefix(File.join(dest, ""))
-        File.join(File.exist?(dest) ? File.realpath(dest) : dest, relative)
+        File.join(resolve(dest), relative)
       end
 
       # A resolved include whose directive path is not the file read (a
@@ -308,11 +308,13 @@ module Jekyll
 
       # The path itself (a symlink is not followed) and what it leads to, plus
       # readability: a chmod or a re-pointed link repairs a target without
-      # touching the mtime of the other.
+      # touching the mtime of the other. The real path tells apart two links
+      # to hard-linked copies, whose nested includes resolve differently.
       def state(path)
         link = File.lstat(path)
         target = File.exist?(path) ? File.stat(path) : nil
-        [link.mtime, link.ino, target&.mtime, target&.ino, File.readable?(path)]
+        real = target && File.realpath(path)
+        [link.mtime, link.ino, target&.mtime, target&.ino, File.readable?(path), real]
       rescue SystemCallError
         nil
       end
