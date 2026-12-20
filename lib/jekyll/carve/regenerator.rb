@@ -240,15 +240,33 @@ module Jekyll
         end
       end
 
-      # Named like a requested layout, subdirectories included, or a symlink
-      # to such a file.
+      # Named like a requested layout, subdirectories included, as written or
+      # where its symlinks lead.
       def layout_file?(path, layouts)
-        paths = [path]
-        paths << File.expand_path(File.readlink(path), File.dirname(path)) if File.symlink?(path)
-        paths.any? do |candidate|
+        [path, resolve(path)].any? do |candidate|
           stem = candidate.delete_suffix(File.extname(candidate))
           layouts.any? { |name| stem.end_with?("/#{name}") }
         end
+      end
+
+      # Where `path` leads through every symlink, dangling ones included. A
+      # link target is a literal path: no `~` expansion.
+      def resolve(path, hops = 0)
+        current = Pathname.new(path)
+        while hops < 40
+          return current.realpath.to_s if current.exist? && !current.symlink?
+
+          if current.symlink?
+            current = (current.dirname + current.readlink).cleanpath
+          else
+            parent = Pathname.new(resolve(current.dirname.to_s, hops + 1))
+            return (parent + current.basename).to_s
+          end
+          hops += 1
+        end
+        current.to_s
+      rescue SystemCallError
+        path
       end
 
       # A page's output path under the destination, whatever the root is.

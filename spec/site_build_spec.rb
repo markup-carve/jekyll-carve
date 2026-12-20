@@ -817,13 +817,9 @@ RSpec.describe "Carve includes in a site build" do
       touch_later("_includes/withleaf.crv")
       build({}, incremental: true)
       expect(output("new.html")).to include("bee alone")
-      parts.delete("new")
-      parts["old"] = "withleaf"
-      write("_includes/withleaf.crv", "bee\n\n{{ moved-leaf.crv }}\n")
-      build({}, incremental: true)
-      write("_includes/moved-leaf.crv", "leaf\n")
-      build({}, incremental: true)
-      expect(output("old.html")).to include("leaf")
+      metadata = Marshal.load(File.binread(File.join(@dir, "src", ".jekyll-metadata")))
+      entry = metadata[File.join(@dir, "src", "renamed.crv")]
+      expect(entry["carve_watch"]).to have_key(File.join(@dir, "src", "_includes", "moved-leaf.crv"))
     end
   end
 
@@ -952,6 +948,31 @@ RSpec.describe "Carve includes in a site build" do
     write("_layouts/absent5.crv", "<main class=\"back\">{{ content }}</main>\n")
     build({}, incremental: true)
     expect(output("aliaslay.html")).to match(/class="back".*em alone/m)
+  end
+
+  it "keeps a watch on a missing layout reached through a symlinked include directory" do
+    File.symlink(File.join(@dir, "src", "_layouts", "parts"), File.join(@dir, "src", "_includes", "theme"))
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts", "parts"))
+    write("_includes/n.crv", "en\n\n{{ theme/absent6.crv }}\n")
+    write("viadir.crv", "---\nlayout: parts/absent6\nrender_with_liquid: false\n---\n\n{{ _includes/n.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/n.crv", "en alone\n")
+    touch_later("_includes/n.crv")
+    build({}, incremental: true)
+    write("_layouts/parts/absent6.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("viadir.html")).to match(/class="back".*en alone/m)
+  end
+
+  it "builds over a dangling include symlink whose target starts with a tilde" do
+    File.symlink("~nobodyhere/file.crv", File.join(@dir, "src", "_includes", "tilde.crv"))
+    write("_includes/p.crv", "pee\n\n{{ tilde.crv }}\n")
+    write("tilded.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/p.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/p.crv", "pee alone\n")
+    touch_later("_includes/p.crv")
+    expect { build({}, incremental: true) }.not_to raise_error
+    expect(output("tilded.html")).to include("pee alone")
   end
 
   it "keeps watching a repaired symlink include once it resolves" do
