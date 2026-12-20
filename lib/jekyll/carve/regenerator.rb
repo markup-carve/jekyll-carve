@@ -232,7 +232,7 @@ module Jekyll
         filters = (entry[LAYOUT_FILTERS] ||= {})
         site = reports.first[0][1].site
         dirs = layout_dirs(site)
-        filter = layout_filter(site)
+        filter = site.instance_variable_get(:@carve_layout_filter)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
           layouts[output] = layout_chain(page)
@@ -399,9 +399,9 @@ module Jekyll
       end
 
       # The settings a page's layout entries were filtered with, kept per
-      # output like its layout directories.
+      # output like its layout directories; nil (not read) keeps watches.
       def layout_filter(site)
-        { "source" => site.source, "exclude" => site.exclude, "include" => site.include }
+        { "source" => site.source.dup, "exclude" => Array(site.exclude).dup, "include" => Array(site.include).dup }
       end
 
       # Whether `LayoutReader` can read `relative` (to a layouts directory)
@@ -417,7 +417,11 @@ module Jekyll
 
         filter = Jekyll::EntryFilter.new(FilterSite.new(rules["source"], Array(rules["exclude"]), Array(rules["include"])))
         included = filter.included?(relative)
-        return false if filter.excluded?(relative) && !included
+        excluded = filter.excluded?(relative)
+        # An `exclude` pattern ending in `/` matches a directory of that name
+        # under the source, which can go away.
+        return true if excluded && File.directory?(File.join(rules["source"], relative))
+        return false if excluded && !included
 
         included || !(filter.special?(relative) || filter.backup?(relative))
       rescue StandardError
@@ -522,6 +526,15 @@ module Jekyll
     end
 
     # Routes Jekyll's recursive dependency check through DependencyWalk.
+    # The entry filter settings as the layout reader uses them: a later
+    # hook (`:post_read`, a generator) may still change `site.exclude`.
+    module LayoutReadSnapshot
+      def read
+        site.instance_variable_set(:@carve_layout_filter, IncludeEdges.layout_filter(site))
+        super
+      end
+    end
+
     module CycleSafeRegenerator
       # A Carve page about to render settles its edges here, once per key and
       # build, before any render hook or Liquid registers edges.
@@ -577,3 +590,4 @@ module Jekyll
 end
 
 Jekyll::Regenerator.prepend(Jekyll::Carve::CycleSafeRegenerator)
+Jekyll::LayoutReader.prepend(Jekyll::Carve::LayoutReadSnapshot)

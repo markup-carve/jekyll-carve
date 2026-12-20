@@ -1608,4 +1608,33 @@ RSpec.describe "Carve includes in a site build" do
     layout = File.join(@dir, "src", "_layouts", "default.crv")
     expect(edges.layout_file?(layout, ["default"], edges.layout_dirs(site), rules)).to be(true)
   end
+
+  it "keeps a dropped include watch excluded only through a directory of the layout's name" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "default.crv"))
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts"))
+    src_link("_includes/x.crv", File.join(@dir, "src", "_layouts", "default.crv"))
+    extra = { "exclude" => ["default.crv/"] }
+    drop_and_age_in("x.crv", "default", extra)
+    Dir.rmdir(File.join(@dir, "src", "default.crv"))
+    write("_layouts/default.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true, extra: extra)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
+  end
+
+  it "filters layouts with the exclude list the layout reader used, not one a later hook changed" do
+    Jekyll::Hooks.register(:site, :post_read) do |site|
+      site.exclude << "default.crv" if site.config["carve_spec_exclude_after_read"]
+    end
+    write("_store/one.crv", "<main>{{ content }}</main>\n")
+    write("_store/two.crv", "<main class=\"back\">{{ content }}</main>\n")
+    src_link("_layouts/default.crv", File.join(@dir, "src", "_store", "one.crv"))
+    src_link("_includes/lay.crv", File.join(@dir, "src", "_layouts", "default.crv"))
+    extra = { "carve_spec_exclude_after_read" => true }
+    drop_and_age_in("lay.crv", "default", extra)
+    same = File.mtime(File.join(@dir, "src", "_store", "one.crv"))
+    File.utime(same, same, File.join(@dir, "src", "_store", "two.crv"))
+    relink("_layouts/default.crv", File.join(@dir, "src", "_store", "two.crv"))
+    build({}, incremental: true, extra: extra)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
+  end
 end
