@@ -549,9 +549,10 @@ module Jekyll
           layouts.extend(ReaderMap)
           layouts.instance_variable_set(:@carve_layout_filter, filter)
           site.instance_variable_set(:@carve_layout_filter, filter)
-          layouts.each_value do |layout|
+          layouts.each do |name, layout|
             next if layout.instance_variable_defined?(:@carve_read_state)
 
+            layout.instance_variable_set(:@carve_reader_name, String.new(name)) if name.is_a?(String)
             layout.instance_variable_set(:@carve_layout_filter, filter)
             layout.instance_variable_set(:@carve_read_state, [layout.path, IncludeEdges.state(layout.path)])
           end
@@ -589,15 +590,10 @@ module Jekyll
         @carve_document.equal?(page)
       end
 
-      def carve_begin_report(page, key)
-        @carve_key = key
-        carve_layout_report(page)
-      end
-
       def carve_dependency(key, path)
         return unless @carve_key && key == @carve_key && path.is_a?(String)
 
-        @carve_reports[@carve_document].dependency(path)
+        carve_layout_report(@carve_document).dependency(path)
       end
 
       def carve_layout_report(page)
@@ -640,11 +636,16 @@ module Jekyll
             @carve_selection = layouts.dup
             @carve_files = {}
           end
+          converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
+          return super unless converter
+
           @carve_document = document
-          @carve_requested = document.data["layout"]&.to_s&.dup
+          @carve_key = converter.include_edges_key(document)
+          requested = document.data["layout"]
+          @carve_requested = String.new(requested.to_s) unless requested.nil?
           initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
           @carve_initial = initial.equal?(layouts) ? @carve_selection : initial.dup
-          regenerator.check_carve_output(document)
+          regenerator.check_carve_output(document, @carve_key)
         end
         super
       ensure
@@ -686,21 +687,15 @@ module Jekyll
         end
       end
 
-      def check_carve_output(document)
+      def check_carve_output(document, key)
+        return unless key && (entry = metadata[key])
         return if document.is_a?(Document) && !document.write?
         return if document.data["regenerate"] || (document.is_a?(Page) && document.asset_file?)
 
-        Array(site.converters).grep(Jekyll::Carve::Converter).each do |converter|
-          key = converter.include_edges_key(document)
-          next unless key && (entry = metadata[key])
-
-          outputs = entry[IncludeEdges::OUTPUTS] || {}
-
-          path = IncludeEdges.output_path(document)
-          snapshot = outputs[path]
-          if !snapshot || snapshot["requested"] != document.data["layout"]&.to_s || output_changed?(snapshot, entry)
-            carve_pending[document] = true
-          end
+        path = IncludeEdges.output_path(document)
+        snapshot = entry.dig(IncludeEdges::OUTPUTS, path)
+        if !snapshot || snapshot["requested"] != document.data["layout"]&.to_s || output_changed?(snapshot, entry)
+          carve_pending[document] = true
         end
       end
 

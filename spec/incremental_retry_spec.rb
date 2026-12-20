@@ -548,4 +548,47 @@ RSpec.describe "Incremental output freshness" do
     site("remap_spec" => true).process
     expect(File.mtime(output)).to eq(Time.at(1))
   end
+
+  it "captures dependencies added by high priority hooks in both destinations" do
+    Jekyll::Hooks.register :pages, :pre_render, priority: :high do |page|
+      next unless page.site.config["early_spec"]
+
+      data = page.site.in_source_dir("_custom/value")
+      page.site.regenerator.add_dependency(page.site.in_source_dir(page.relative_path), data)
+      page.content = File.read(data)
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_custom/value", "old")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "early_spec" => true).process }
+    write("_custom/value", "new")
+    destinations.reverse_each do |dest|
+      site(dest, "early_spec" => true).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "refreshes an alias after the original layout is excluded" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      page.site.layouts["base"] = page.site.layouts["alpha"] if page.site.config["exclude_alias_spec"]
+    end
+    write("_layouts/alpha.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: base\n---\nhello\n")
+    site("exclude_alias_spec" => true).process
+    site("exclude_alias_spec" => true, "exclude" => ["alpha.html"]).process
+    expect(File.read(File.join(@out, "pg.html"))).not_to include("<main>")
+  end
+
+  it "serializes a parent key supplied as a String subclass" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["subclass_spec"]
+
+      current.layouts["child"].data["layout"] = Class.new(String).new("outer")
+    end
+    write("_layouts/child.html", "{{ content }}")
+    write("_layouts/outer.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: child\n---\nhello\n")
+    site("subclass_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
 end

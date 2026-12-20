@@ -64,6 +64,7 @@ module Jekyll
         return if name.nil?
 
         @name = first ? name.to_s : name
+        @name = String.new(@name) if @name.is_a?(String)
         unless [String, Integer, Float, Symbol, TrueClass, FalseClass].any? { |type| @name.is_a?(type) }
           @name = nil
           return
@@ -82,6 +83,11 @@ module Jekyll
         path, seen = layout.instance_variable_get(:@carve_read_state)
         if path
           @files[path] = seen
+          canonical = layout.instance_variable_get(:@carve_reader_name)
+          if canonical
+            selection = site.carve_layout_inputs([canonical])
+            @inputs.merge!(selection) if selection[canonical] == [path, seen]
+          end
         elsif layout.respond_to?(:path) && layout.path
           @files[layout.path] = IncludeEdges.state(layout.path)
         end
@@ -98,7 +104,7 @@ module Jekyll
         return if key.nil? || !document.respond_to?(:destination) || !regenerator.respond_to?(:carve_reports)
         return if regenerator.disabled? || !document.site.carve_rendering?(document)
 
-        document.site.carve_begin_report(document, key)
+        document.site.carve_layout_report(document)
         regenerator.carve_reports[[key, document]] = Set.new
       end
 
