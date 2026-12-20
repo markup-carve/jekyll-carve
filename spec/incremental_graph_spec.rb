@@ -190,4 +190,59 @@ RSpec.describe "Incremental dependencies across renders" do
     site("wrapper_spec" => true).process
     expect(File.mtime(output)).to eq(Time.at(1))
   end
+
+  it "retains inputs from an unwritten collection document" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["unwritten_spec"]
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("pg.crv"), page.site.in_source_dir("_notes/n.crv"))
+      page.content = File.read(page.site.in_source_dir("_includes/frag.crv"))
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_notes/n.crv", "---\nrender_with_liquid: false\n---\n{{ ../_includes/frag.crv }}")
+    write("_includes/frag.crv", "old")
+    config = { "unwritten_spec" => true, "collections" => { "notes" => { "output" => false } } }
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, **config).process }
+    write("_includes/frag.crv", "new")
+    destinations.reverse_each do |dest|
+      site(dest, **config).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "propagates a changed request to consumers of a rendered page" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["propagate_spec"]
+
+      current.pages.sort_by!(&:name)
+      current.pages.last.data["layout"] = current.layouts.key?("preferred") ? "preferred" : "fallback"
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["propagate_spec"] && page.name == "a.crv"
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("a.crv"), page.site.in_source_dir("z.crv"))
+      page.content = page.site.pages.last.data["layout"]
+    end
+    %w[a z].each { |name| write("#{name}.crv", "---\n---\nhello\n") }
+    write("_layouts/fallback.html", "{{ content }}")
+    site("propagate_spec" => true).process
+    write("_layouts/preferred.html", "{{ content }}")
+    site("propagate_spec" => true).process
+    expect(File.read(File.join(@out, "a.html"))).to include("preferred")
+  end
+
+  it "observes the file behind the raw Liquid layout key" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["raw_spec"]
+
+      current.layouts[1] = current.layouts["data"]
+    end
+    write("pg.crv", "---\nlayout: 1\n---\nvalue {{ layout.label }}\n")
+    write("_layouts/data.html", "---\nlabel: old\n---\n{{ content }}")
+    site("raw_spec" => true).process
+    write("_layouts/data.html", "---\nlabel: new\n---\n{{ content }}")
+    site("raw_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
 end

@@ -247,7 +247,7 @@ module Jekyll
           output = output_path(page)
           report = site.carve_layout_report(page)
           layouts[output] = report.rules.keys.grep(String)
-          report.stage(entry, output)
+          report.stage(entry, output, page)
           dir_map[output] = dirs
           filters[output] = { "by_name" => report.rules }
           previous = Array(owners[output])
@@ -603,7 +603,7 @@ module Jekyll
 
         path = IncludeEdges.output_path(document)
         snapshot = entry.dig(IncludeEdges::OUTPUTS, path)
-        if !snapshot || site.carve_dependent?(key) || snapshot["requested"] != document.data["layout"]&.to_s ||
+        if !snapshot || site.carve_graph.stale?(key) || snapshot["requested"] != document.data["layout"]&.to_s ||
            !snapshot["raw"].eql?(site.carve_raw_request) || output_changed?(snapshot, entry)
           carve_pending[document] = true
         end

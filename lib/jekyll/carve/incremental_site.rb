@@ -31,17 +31,12 @@ module Jekyll
         @carve_layout_states.fetch(path) { @carve_layout_states[path] = seen }
       end
 
-      def carve_site_renderer?
-        @carve_initial.equal?(@carve_effective)
-      end
-
       def carve_raw_request
         @carve_raw
       end
 
-      def carve_dependent?(key)
+      def carve_graph
         @carve_graph ||= OutputGraph.new(self)
-        @carve_graph.stale?(key)
       end
 
       def carve_inclusion(path, partial, seen = nil)

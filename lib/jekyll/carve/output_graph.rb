@@ -12,10 +12,12 @@ module Jekyll
         @consumers = {}
         @stale = Set.new
         @selection = LayoutSelection.new(site, site.layouts)
-        @inputs = {}
-        @live = site.pages.map { |page| site.in_source_dir(page.relative_path) }.to_set
-        site.collections.each_value { |collection| collection.docs.each { |doc| @live.add(doc.path) } }
-        collect
+        @changed = Set.new
+        @covered = Set.new
+        site.pages.each { |page| collect(site.in_source_dir(page.relative_path), page) }
+        site.collections.each_value do |collection|
+          collection.docs.each { |doc| collect(doc.path, doc) }
+        end
         propagate
       end
 
@@ -23,42 +25,52 @@ module Jekyll
         @stale.include?(key)
       end
 
+      def covered?(key)
+        @covered.include?(key)
+      end
+
       private
 
-      def collect
-        @site.regenerator.metadata.each do |key, entry|
-          next unless @live.include?(key)
+      def collect(key, document)
+        outputs = @site.regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
+        return unless outputs
 
-          entry.fetch(IncludeEdges::OUTPUTS, {}).each_value do |snapshot|
-            next unless snapshot["destination"] == @destination
+        # Do not memoize another document's destination before its hooks.
+        copy = document.clone(freeze: false)
+        return if copy.is_a?(Document) && !copy.write?
 
-            @inputs[key] ||= true
-            register(key, snapshot["includes"])
-            register(key, snapshot["layout_files"])
-            register(key, snapshot.fetch("indirect", {}))
-            @inputs[key] = :changed if selection_changed?(snapshot)
-          end
-        end
+        snapshot = outputs[IncludeEdges.output_path(copy)]
+        return unless snapshot && snapshot["destination"] == @destination
+
+        @covered.add(key)
+        register(key, snapshot["includes"])
+        register(key, snapshot["layout_files"])
+        register(key, snapshot.fetch("indirect", {}))
+        @changed.add(key) if selection_changed?(snapshot, copy)
       end
 
       def register(key, observations)
         observations.each do |path, state|
           (@consumers[path] ||= []) << key
-          @inputs[key] = :changed unless @site.carve_file_state(path).eql?(state)
+          @changed.add(key) unless @site.carve_file_state(path).eql?(state)
         end
       end
 
-      def selection_changed?(snapshot)
+      def selection_changed?(snapshot, document)
+        requested = document.data["layout"]
+        return true unless requested&.to_s == snapshot["requested"] && LayoutSelection.key(requested).eql?(snapshot["raw"])
+
         choices = snapshot["layouts"]
         return true unless @selection.inputs(choices.keys).eql?(choices)
-        return false unless snapshot["site_renderer"]
 
         initial = snapshot["renderer"]
-        !@selection.inputs(initial.keys).eql?(initial)
+        layouts = document.respond_to?(:renderer) ? document.renderer.layouts : @site.layouts
+        renderer = layouts.equal?(@site.layouts) ? @selection : LayoutSelection.new(@site, layouts)
+        !renderer.inputs(initial.keys).eql?(initial)
       end
 
       def propagate
-        pending = @inputs.filter_map { |key, status| key if status == :changed }
+        pending = @changed.to_a
         until pending.empty?
           key = pending.pop
           @consumers[key]&.each do |consumer|

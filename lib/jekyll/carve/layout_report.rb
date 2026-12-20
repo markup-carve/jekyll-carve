@@ -76,6 +76,7 @@ module Jekyll
       def initialize(regenerator)
         @regenerator = regenerator
         @active = {}
+        @writable = Set.new
         @edges = {}
         @known = {}
       end
@@ -86,7 +87,8 @@ module Jekyll
         @known[target] = IncludeEdges.state(target) if probe && !@known.key?(target)
       end
 
-      def rendered(key, dependencies, files)
+      def rendered(key, dependencies, files, page)
+        @writable.add(key) if !page.is_a?(Document) || page.write?
         active = (@active[key] ||= {})
         active.merge!(dependencies).merge!(files)
       end
@@ -101,7 +103,7 @@ module Jekyll
           key = pending.pop
           next unless seen.add?(key)
 
-          next if @active.key?(key) || @regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
+          next if @writable.include?(key) || @regenerator.site.carve_graph.covered?(key)
 
           targets(key).each do |path|
             next if path == root || states.key?(path)
@@ -117,6 +119,7 @@ module Jekyll
 
       def targets(key)
         registered = @edges.fetch(key, {}).keys
+        return registered | @active[key].keys if @active.key?(key)
 
         # A skipped dependency registered its own edges in an earlier build.
         entry = @regenerator.metadata[key]
@@ -146,12 +149,12 @@ module Jekyll
         @key = key
         @external = external
         @requested = requested
-        @site_renderer = site.carve_site_renderer?
         @raw = site.carve_raw_request
         @rules = {}
         @files = {}
         @inputs = {}
         @initial = requested && requested != "none" ? site.carve_initial_inputs([requested]) : {}
+        @initial.merge!(site.carve_initial_inputs([@raw])) unless @raw.nil? || @raw == "none"
         @dependencies = {}
       end
 
@@ -163,8 +166,8 @@ module Jekyll
         @dependencies[path] = state
       end
 
-      def stage(entry, output)
-        @external.rendered(@key, @dependencies, @files)
+      def stage(entry, output, page)
+        @external.rendered(@key, @dependencies, @files, page)
         @entry = entry
         @output = output
       end
@@ -177,7 +180,7 @@ module Jekyll
 
         direct, indirect = @external.observations(@key, @dependencies, @files)
         snapshots[@output] = {
-          "destination" => IncludeEdges.resolve(page.site.dest), "site_renderer" => @site_renderer,
+          "destination" => IncludeEdges.resolve(page.site.dest),
           "raw" => @raw, "indirect" => indirect,
           "source" => @entry["mtime"], "includes" => direct,
           "requested" => @requested, "renderer" => @initial,
