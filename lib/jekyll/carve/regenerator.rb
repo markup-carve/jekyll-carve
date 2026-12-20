@@ -238,21 +238,19 @@ module Jekyll
         filters = (entry[LAYOUT_FILTERS] ||= {})
         site = reports.first[0][1].site
         dirs = layout_dirs(site)
-        filter = site.instance_variable_get(:@carve_layout_filter)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
-          layouts[output] = layout_chain(page)
+          inputs, rules = site.carve_layout_report(page)
+          layouts[output] = rules.keys
           if !page.is_a?(Document) || page.write?
             snapshots = (entry[OUTPUTS] ||= {})
             snapshots[output] = {
               "includes" => regenerator.carve_inputs(reported),
-              "layouts" => site.carve_layout_inputs(layouts[output], aliases: true)
+              "layouts" => inputs
             }
           end
           dir_map[output] = dirs
-          filters[output] = layouts[output].map do |name|
-            site.layouts[name]&.instance_variable_get(:@carve_layout_filter) || filter
-          end.uniq
+          filters[output] = { "by_name" => rules }
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           previous - owners[output]
@@ -264,8 +262,13 @@ module Jekyll
         dropped = (dropped.uniq | (Array(entry.delete(TIED)) & watch.keys)) - protected
         return if dropped.empty?
 
-        requested = layouts.to_h do |output, names|
-          [output, [names.select { |name| layout_key?(name) }, now(dir_map[output]), filters[output]]]
+        requested = layouts.flat_map do |output, names|
+          dirs = now(dir_map[output])
+          filter = filters[output]
+          by_name = filter && filter["by_name"]
+          names.select { |name| layout_key?(name) }.map do |name|
+            [[name], dirs, by_name ? by_name[name] : filter]
+          end
         end
         above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
         through = layout_links(requested, scans) - above
@@ -273,7 +276,7 @@ module Jekyll
           next true if linked_through?(path, through, above)
 
           candidates = hops(path)
-          next true if requested.values.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
+          next true if requested.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
 
           watch.delete(path)
           false
@@ -296,7 +299,7 @@ module Jekyll
       # link their paths pass through and the file they reach, each at its
       # real location. `scans` caches each lookup for one reconcile.
       def layout_links(requested, scans)
-        requested.values.flat_map do |names, dirs, rules|
+        requested.flat_map do |names, dirs, rules|
           Array(dirs).product(names).flat_map do |dir, name|
             scans[[dir, name, rules]] ||= layout_file_links(dir, name, rules)
           end
@@ -430,7 +433,6 @@ module Jekyll
       # notice. No rules recorded, or an error, counts as read.
       def layout_entry?(rules, relative)
         return true if rules.nil?
-        return rules.any? { |pass| layout_entry?(pass, relative) } if rules.is_a?(Array)
         return false if relative.split("/").any? { |part| part.start_with?(".") } || relative.end_with?(".")
         return true if directory_rule?(rules, relative)
 
@@ -575,23 +577,26 @@ module Jekyll
     # site, even when no output was written. Retry through a complete pass
     # without rolling back plugin changes or already written files.
     module RetryBuild
-      # Compare the same phase on both builds, even if a document hook
-      # later adds a fallback alias to the site's layout map.
       def render
-        if incremental?
-          @carve_selection = layouts.dup
-          @carve_names = @carve_selection.invert
-        end
+        @carve_selection = nil
+        @carve_reports = {}.compare_by_identity
         super
       end
 
-      def carve_layout_inputs(names, aliases: false)
-        selection = @carve_selection || layouts
-        if aliases && @carve_names
-          names = names | names.filter_map { |name| @carve_names[layouts[name]] }
-        end
+      def carve_layout_inputs(names)
         names.to_h do |name|
-          [name, selection[name]&.instance_variable_get(:@carve_read_state)]
+          [name, @carve_selection[name]&.instance_variable_get(:@carve_read_state)]
+        end
+      end
+
+      def carve_layout_report(page)
+        @carve_reports[page] ||= begin
+          names = IncludeEdges.layout_chain(page)
+          names |= names.filter_map { |name| @carve_names[layouts[name]] }
+          filters = names.to_h do |name|
+            [name, layouts[name]&.instance_variable_get(:@carve_layout_filter) || @carve_layout_filter]
+          end
+          [carve_layout_inputs(names), filters]
         end
       end
 
@@ -607,12 +612,29 @@ module Jekyll
       # Only decide freshness at render time. The write pass must use the
       # same decision even after reconciliation advances the snapshots.
       def render_regenerated(document, payload)
-        regenerator.check_carve_output(document) unless regenerator.disabled?
+        unless regenerator.disabled?
+          # Site hooks have finished. Document hooks may still replace
+          # individual aliases, so preserve the original reader selection.
+          unless @carve_selection
+            @carve_selection = layouts.dup
+            @carve_names = @carve_selection.invert
+          end
+          regenerator.check_carve_output(document)
+        end
         super
       end
 
       def carve_retry?
         @carve_retry
+      end
+    end
+
+    # A subsequent page may reassign the same layout name. Record the
+    # chain when Jekyll is about to use it, before post-render hooks.
+    module LayoutUse
+      def place_in_layouts(content, payload, info)
+        site.carve_layout_report(document) if site.incremental? && site.instance_variable_get(:@carve_selection)
+        super
       end
     end
 
@@ -721,6 +743,7 @@ module Jekyll
   end
 end
 
+Jekyll::Renderer.prepend(Jekyll::Carve::LayoutUse)
 Jekyll::Site.prepend(Jekyll::Carve::RetryBuild)
 Jekyll::Regenerator.prepend(Jekyll::Carve::CycleSafeRegenerator)
 Jekyll::LayoutReader.prepend(Jekyll::Carve::LayoutReadSnapshot)

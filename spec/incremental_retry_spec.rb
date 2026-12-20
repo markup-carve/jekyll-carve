@@ -191,4 +191,65 @@ RSpec.describe "Incremental output freshness" do
       expect(File.mtime(output)).to eq(Time.at(1))
     end
   end
+
+  def layout_pair
+    %w[one two].each do |name|
+      write("_store/#{name}.html", "<#{name}>{{ content }}</#{name}>")
+      File.utime(1, 1, File.join(@source, "_store/#{name}.html"))
+    end
+    link("_layouts/alpha.html", "_store/one.html")
+  end
+
+  it "observes a second reader in a site pre-render hook" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["late_reader_spec"]
+
+      current.exclude.delete("alpha.html")
+      current.layouts = Jekyll::LayoutReader.new(current).read
+    end
+    layout_pair
+    write("pg.crv", "---\nlayout: alpha\n---\nhello\n")
+    site("late_reader_spec" => true, "exclude" => ["alpha.html"]).process
+    link("_layouts/alpha.html", "_store/two.html")
+    site("late_reader_spec" => true, "exclude" => ["alpha.html"]).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<two>")
+  end
+
+  it "remembers the alias used by each page" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["alias_spec"]
+
+      page.site.layouts["base"] = page.site.layouts[page.data["pick"]]
+    end
+    layout_pair
+    write("_layouts/beta.html", "<main>{{ content }}</main>")
+    %w[alpha beta].each { |name| write("#{name}.crv", "---\nlayout: base\npick: #{name}\n---\nhello\n") }
+    site("alias_spec" => true).process
+    link("_layouts/alpha.html", "_store/two.html")
+    site("alias_spec" => true).process
+    expect(File.read(File.join(@out, "alpha.html"))).to include("<two>")
+  end
+
+  it "applies a replacement reader's exclusions to a retained child's missing parent" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["parent_spec"]
+
+      child = current.layouts["child"]
+      current.exclude << "default.crv"
+      current.layouts = Jekyll::LayoutReader.new(current).read.merge("child" => child)
+    end
+    write("_layouts/child.html", "---\nlayout: default\n---\n{{ content }}")
+    write("_layouts/default.crv", "<main>{{ content }}</main>")
+    link("_includes/x.crv", "_layouts/default.crv")
+    write("_includes/frag.crv", "frag\n\n{{ x.crv }}\n")
+    write("pg.crv", "---\nlayout: child\nrender_with_liquid: false\n---\n{{ _includes/frag.crv }}\n")
+    site("parent_spec" => true).process
+    write("_includes/frag.crv", "frag alone\n")
+    site("parent_spec" => true).process
+    output = File.join(@out, "pg.html")
+    File.utime(1, 1, output)
+    link("_includes/x.crv", "_store/missing.crv")
+    site("parent_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
 end
