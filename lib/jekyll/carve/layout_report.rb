@@ -24,18 +24,28 @@ module Jekyll
     class LayoutReport
       attr_reader :rules, :files, :inputs, :initial, :requested
 
-      def initialize(requested)
+      def initialize(requested, site)
         @requested = requested
         @rules = {}
         @files = {}
         @inputs = {}
-        @initial = {}
+        @initial = requested && requested != "none" ? site.carve_initial_inputs([requested]) : {}
+        @dependencies = Set.new
+      end
+
+      def dependency(path)
+        @dependencies.add(path)
       end
 
       def stage(entry, output, includes)
         @entry = entry
         @output = output
         @includes = includes
+        @dependencies.each do |path|
+          next if @files.key?(path) || includes.key?(path)
+
+          @includes[path] = IncludeEdges.state(path)
+        end
       end
 
       def written(page)
@@ -54,10 +64,14 @@ module Jekyll
         return if name.nil?
 
         @name = first ? name.to_s : name
+        unless [String, Integer, Float, Symbol, TrueClass, FalseClass].any? { |type| @name.is_a?(type) }
+          @name = nil
+          return
+        end
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
         if first
-          @initial = site.carve_initial_inputs([@name])
+          @initial.merge!(site.carve_initial_inputs([@name]))
         else
           @inputs.merge!(site.carve_layout_inputs([@name]))
         end
@@ -65,8 +79,6 @@ module Jekyll
 
       def use(site, layout)
         @rules[@name] = layout.instance_variable_get(:@carve_layout_filter) || @rules[@name] if @name
-        canonical = layout.instance_variable_get(:@carve_reader_name)
-        @inputs.merge!(site.carve_layout_inputs([canonical])) if canonical.is_a?(String)
         path, seen = layout.instance_variable_get(:@carve_read_state)
         if path
           @files[path] = seen
@@ -86,7 +98,7 @@ module Jekyll
         return if key.nil? || !document.respond_to?(:destination) || !regenerator.respond_to?(:carve_reports)
         return if regenerator.disabled? || !document.site.carve_rendering?(document)
 
-        document.site.carve_layout_report(document)
+        document.site.carve_begin_report(document, key)
         regenerator.carve_reports[[key, document]] = Set.new
       end
 

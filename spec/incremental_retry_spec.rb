@@ -466,4 +466,86 @@ RSpec.describe "Incremental output freshness" do
     site("integer_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
   end
+
+  it "refreshes Liquid includes inside a Carve page's layout in both destinations" do
+    write("_layouts/default.html", "{% include header.html %}{{ content }}")
+    write("_includes/header.html", "old")
+    write("pg.crv", "---\nlayout: default\n---\nhello\n")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest).process }
+    write("_includes/header.html", "new")
+    destinations.reverse_each do |dest|
+      site(dest).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "observes the original request when a page hook picks a fallback" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["pick_spec"]
+
+      page.data["layout"] = "fallback" unless page.site.layouts["preferred"]
+    end
+    write("_layouts/fallback.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: preferred\n---\nhello\n")
+    site("pick_spec" => true).process
+    write("_layouts/preferred.html", "<article>{{ content }}</article>")
+    site("pick_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
+
+  it "persists only the initial layout's string lookup key" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["object_spec"]
+
+      identifier = Object.new
+      identifier.define_singleton_method(:to_s) { "default" }
+      current.pages.first.data["layout"] = identifier
+    end
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\n---\nhello\n")
+    site("object_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "retries static writes at the failed destination after another one succeeds" do
+    write("frag.crv", "old\n")
+    write("pg.crv", "---\nrender_with_liquid: false\n---\n{{ frag.crv }}\n")
+    write("bad.crv", "---\n---\nok\n")
+    first = "#{@out}-first"
+    second = "#{@out}-second"
+    FileUtils.mkdir_p([first, second])
+    File.symlink(first, @out)
+    build = site("carve" => { "lint" => "strict", "includes" => true })
+    build.process
+    write("frag.crv", "new\n")
+    write("bad.crv", "---\n---\n[x](#nope)\n")
+    expect { build.process }.to raise_error(Jekyll::Errors::FatalException)
+    File.symlink(second, "#{@out}.new")
+    File.rename("#{@out}.new", @out)
+    write("bad.crv", "---\n---\nok\n")
+    build.process
+    File.symlink(first, "#{@out}.new")
+    File.rename("#{@out}.new", @out)
+    build.process
+    expect(File.read(File.join(first, "frag.crv"))).to eq("new\n")
+  end
+
+  it "ignores a remapped site name when the renderer holds the original layout" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["remap_spec"]
+
+      current.pages.first.renderer.layouts = { "base" => current.layouts["alpha"] }
+      current.layouts["alpha"] = current.layouts["beta"]
+    end
+    layout_pair
+    write("_layouts/beta.html", "old")
+    write("pg.crv", "---\nlayout: base\n---\nhello\n")
+    site("remap_spec" => true).process
+    output = File.join(@out, "pg.html")
+    File.utime(1, 1, output)
+    write("_layouts/beta.html", "new")
+    site("remap_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
 end

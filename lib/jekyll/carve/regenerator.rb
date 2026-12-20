@@ -549,10 +549,9 @@ module Jekyll
           layouts.extend(ReaderMap)
           layouts.instance_variable_set(:@carve_layout_filter, filter)
           site.instance_variable_set(:@carve_layout_filter, filter)
-          layouts.each do |name, layout|
+          layouts.each_value do |layout|
             next if layout.instance_variable_defined?(:@carve_read_state)
 
-            layout.instance_variable_set(:@carve_reader_name, name)
             layout.instance_variable_set(:@carve_layout_filter, filter)
             layout.instance_variable_set(:@carve_read_state, [layout.path, IncludeEdges.state(layout.path)])
           end
@@ -590,9 +589,20 @@ module Jekyll
         @carve_document.equal?(page)
       end
 
+      def carve_begin_report(page, key)
+        @carve_key = key
+        carve_layout_report(page)
+      end
+
+      def carve_dependency(key, path)
+        return unless @carve_key && key == @carve_key && path.is_a?(String)
+
+        @carve_reports[@carve_document].dependency(path)
+      end
+
       def carve_layout_report(page)
         @carve_reports ||= {}.compare_by_identity
-        @carve_reports[page] ||= LayoutReport.new(@carve_requested)
+        @carve_reports[page] ||= LayoutReport.new(@carve_requested, self)
       end
 
       def carve_written(page)
@@ -605,9 +615,17 @@ module Jekyll
 
       def process
         regenerator.carve_pending.clear
-        @carve_retry = !!@carve_incomplete
+        return super unless incremental?
+
+        destination = IncludeEdges.resolve(dest)
+        @carve_failed ||= Set.new
+        @carve_retry = @carve_incomplete || @carve_failed.include?(destination)
+        @carve_failed.add(destination)
         @carve_incomplete = true
-        super.tap { @carve_incomplete = false }
+        super.tap do
+          @carve_failed.delete(destination)
+          @carve_incomplete = false
+        end
       ensure
         @carve_retry = false
       end
@@ -623,14 +641,14 @@ module Jekyll
             @carve_files = {}
           end
           @carve_document = document
-          @carve_requested = document.data["layout"]&.dup
+          @carve_requested = document.data["layout"]&.to_s&.dup
           initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
           @carve_initial = initial.equal?(layouts) ? @carve_selection : initial.dup
           regenerator.check_carve_output(document)
         end
         super
       ensure
-        @carve_document = @carve_initial = @carve_requested = nil
+        @carve_document = @carve_initial = @carve_requested = @carve_key = nil
       end
 
       def carve_retry?
@@ -680,7 +698,7 @@ module Jekyll
 
           path = IncludeEdges.output_path(document)
           snapshot = outputs[path]
-          if !snapshot || snapshot["requested"] != document.data["layout"] || output_changed?(snapshot, entry)
+          if !snapshot || snapshot["requested"] != document.data["layout"]&.to_s || output_changed?(snapshot, entry)
             carve_pending[document] = true
           end
         end
@@ -724,6 +742,7 @@ module Jekyll
       end
 
       def add_dependency(path, dependency)
+        site.carve_dependency(path, dependency) unless disabled?
         IncludeEdges.refresh(self, dependency) unless disabled?
         super
       end
