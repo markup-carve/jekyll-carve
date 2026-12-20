@@ -131,20 +131,14 @@ module Jekyll
         @lint_settings = nil
       end
 
-      # Drop the include edges the page's last Carve render registered.
+      # The metadata key whose Carve include edges are reset before this
+      # document renders, or nil when it is not a Carve page.
       #
       # Called once Jekyll decided the page renders, so this render registers
       # what it reads now and an include it stopped reading, or that was
       # deleted, no longer marks the page modified on every later build.
-      def forget_include_edges(document)
-        regenerator = document.site&.regenerator
-        return unless matches(document.extname) && regenerator.respond_to?(:metadata)
-
-        key = regenerator_key(document)
-        return unless key
-
-        yield key if block_given?
-        Jekyll::Carve::IncludeEdges.forget(regenerator, key)
+      def include_edges_key(document)
+        regenerator_key(document) if matches(document.extname)
       end
 
       # The containment root configured under `carve.include_root`, or nil when

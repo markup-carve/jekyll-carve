@@ -125,7 +125,7 @@ module Jekyll
       #
       # An entry without the ownership mark (persisted by an older release)
       # keeps its edges as `carve_legacy`: one this render registers again is
-      # claimed, one whose file is gone is dropped.
+      # claimed, one whose file is gone becomes a watch.
       def forget(regenerator, key)
         entry = regenerator.metadata[key]
         return unless entry
@@ -142,12 +142,19 @@ module Jekyll
         drop_gone_legacy(entry)
       end
 
+      # A gone legacy edge may be a layout or another plugin's, so it turns
+      # into a `carve_gone` watch that lasts until the file comes back; that
+      # rebuilds the page once, and whoever still reads the file registers it.
       def drop_gone_legacy(entry)
+        gone_watch = entry.delete("carve_gone") || {}
+        gone_watch.select! { |path, seen| state(path).eql?(seen) }
         legacy = Array(entry.delete("carve_legacy"))
         gone = legacy.reject { |dep| File.exist?(dep) }
         entry["deps"] -= gone
+        gone.each { |dep| gone_watch[dep] = state(dep) }
         legacy -= gone
         entry["carve_legacy"] = legacy unless legacy.empty?
+        entry["carve_gone"] = gone_watch unless gone_watch.empty?
       end
 
       def record(regenerator, key, target)
@@ -205,8 +212,9 @@ module Jekyll
       end
 
       def unresolved_changed?(entry)
-        unresolved = entry["carve_unresolved"]
-        unresolved.is_a?(Hash) && unresolved.any? { |path, seen| !state(path).eql?(seen) }
+        [entry["carve_unresolved"], entry["carve_gone"]].any? do |watch|
+          watch.is_a?(Hash) && watch.any? { |path, seen| !state(path).eql?(seen) }
+        end
       end
     end
 
@@ -222,11 +230,11 @@ module Jekyll
       end
 
       # A build that failed before its metadata was written (`jekyll serve`
-      # keeps this object) gets back the entries it reset, so the pages it
-      # did not write stay pending.
+      # keeps this object) is rolled back to the metadata it started from, so
+      # the pages it did not write stay pending.
       def clear_cache
-        Array(@carve_snapshot).each { |key, entry| metadata[key] = entry }
-        @carve_snapshot = nil
+        @metadata = @carve_snapshot if @carve_snapshot
+        @carve_snapshot = disabled? ? nil : Marshal.load(Marshal.dump(metadata))
         @carve_forgotten = nil
         super
       end
@@ -239,27 +247,21 @@ module Jekyll
       private
 
       def forget_carve_edges(document)
-        forgotten = (@carve_forgotten ||= {}.compare_by_identity)
-        return if forgotten.key?(document)
-
-        forgotten[document] = true
         Array(site.converters).each do |converter|
           next unless converter.is_a?(Jekyll::Carve::Converter)
 
-          converter.forget_include_edges(document) { |key| snapshot(key) }
+          key = converter.include_edges_key(document)
+          forgotten = (@carve_forgotten ||= {})
+          next if key.nil? || forgotten.key?(key)
+
+          forgotten[key] = true
+          IncludeEdges.forget(self, key)
         end
-      end
-
-      def snapshot(key)
-        @carve_snapshot ||= {}
-        return if @carve_snapshot.key?(key) || !metadata.key?(key)
-
-        @carve_snapshot[key] = Marshal.load(Marshal.dump(metadata[key]))
       end
 
       def existing_file_modified?(path)
         entry = metadata[path]
-        return super if entry["deps"].empty? && !entry["carve_unresolved"]
+        return super if entry["deps"].empty? && !entry["carve_unresolved"] && !entry["carve_gone"]
 
         DependencyWalk.new(self).modified?(path)
       end

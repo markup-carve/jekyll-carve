@@ -495,6 +495,52 @@ RSpec.describe "Carve includes in a site build" do
     expect { site.process }.to raise_error(Jekyll::Errors::FatalException)
   end
 
+  it "rebuilds a page whose layout comes back after a legacy migration" do
+    write("_layouts/plain.html", "<main>{{ content }}</main>\n")
+    write("laid.crv", "---\nlayout: plain\n---\n\nlaid out\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_owned carve_deps].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    layout = File.join(@dir, "src", "_layouts", "plain.html")
+    File.delete(layout)
+    build({}, incremental: true)
+    build({}, incremental: true)
+    write("_layouts/plain.html", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("laid.html")).to include("class=\"back\"")
+  end
+
+  it "keeps every variant's edges when generated pages share one source" do
+    write("_includes/one.crv", "first fragment\n")
+    write("_includes/two.crv", "second fragment\n")
+    write("variant.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    generator = Class.new(Jekyll::Generator) do
+      def generate(site)
+        original = site.pages.find { |page| page.name == "variant.crv" }
+        site.pages.delete(original)
+        %w[one two].each do |part|
+          page = Jekyll::Page.new(site, site.source, "", "variant.crv")
+          page.data["part"] = part
+          page.data["permalink"] = "/#{part}.html"
+          site.pages << page
+        end
+      end
+    end
+    begin
+      build({}, incremental: true)
+      expect(output("one.html")).to include("first fragment")
+      expect(output("two.html")).to include("second fragment")
+      write("_includes/one.crv", "first edited\n")
+      touch_later("_includes/one.crv")
+      build({}, incremental: true)
+      expect(output("one.html")).to include("first edited")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)
