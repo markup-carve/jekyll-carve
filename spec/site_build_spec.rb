@@ -619,7 +619,6 @@ RSpec.describe "Carve includes in a site build" do
 
   it "keeps a deleted .crv layout edge when the page is edited in the same build" do
     write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
-    write("crvlaid.md", "---\nlayout: plain\n---\n\nfirst\n")
     write("crvlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
     build({}, incremental: true)
     write("crvlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nedited {{ _includes/frag.crv }}\n")
@@ -628,7 +627,24 @@ RSpec.describe "Carve includes in a site build" do
     build({}, incremental: true)
     write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
     build({}, incremental: true)
-    expect(output("crvlaid.html")).to include("class=\"back\"")
+    expect(output("crvlaid.html")).to match(/class="back".*edited/m)
+  end
+
+  it "keeps a deleted .crv layout edge from older metadata across a page edit" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("oldlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nfirst\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    write("oldlaid.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nsecond\n")
+    touch_later("oldlaid.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("oldlaid.html")).to match(/class="back".*second/m)
   end
 
   it "leaves a missing tilde include literal" do

@@ -140,15 +140,16 @@ module Jekyll
                                    .partition { |dep| entry[TARGETS].include?(dep) }
         if stale?(key, entry)
           # A gone edge nobody can register again (a deleted layout) is kept,
-          # as Jekyll's own reset would have kept it on this path.
+          # as Jekyll's own reset would have kept it on this path; a gone
+          # include edge, possibly a layout in older metadata, stays watched.
           regenerator.add(key)
           entry = regenerator.metadata[key]
           entry["deps"] |= other
         else
           entry["deps"] -= gone
-          gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
           entry[TARGETS] -= gone
         end
+        gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
         entry[TARGETS] ||= []
       end
 
