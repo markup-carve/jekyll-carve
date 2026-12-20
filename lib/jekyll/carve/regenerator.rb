@@ -240,13 +240,13 @@ module Jekyll
         dirs = layout_dirs(site)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
-          inputs, rules = site.carve_layout_report(page)
+          inputs, rules, files = site.carve_layout_report(page)
           layouts[output] = rules.keys
           if !page.is_a?(Document) || page.write?
             snapshots = (entry[OUTPUTS] ||= {})
             snapshots[output] = {
               "includes" => regenerator.carve_inputs(reported),
-              "layouts" => inputs
+              "layouts" => inputs, "layout_files" => files
             }
           end
           dir_map[output] = dirs
@@ -362,18 +362,6 @@ module Jekyll
         [found, current]
       rescue SystemCallError, ArgumentError, EncodingError
         [[], path]
-      end
-
-      # The layout names a page requests, its own and each one's parent, down
-      # to the first that is missing; looked up as Jekyll does, by `to_s`.
-      def layout_chain(page)
-        names = []
-        name = page.data["layout"]
-        until name.nil? || names.include?(name.to_s)
-          names << name.to_s
-          name = page.site.layouts[name.to_s]&.data&.fetch("layout", nil)
-        end
-        names
       end
 
       # The directories Jekyll reads layouts from, as written and resolved.
@@ -563,9 +551,10 @@ module Jekyll
         filter = IncludeEdges.layout_filter(site)
         super.tap do |layouts|
           site.instance_variable_set(:@carve_layout_filter, filter)
-          layouts.each_value do |layout|
+          layouts.each do |name, layout|
             next if layout.instance_variable_defined?(:@carve_read_state)
 
+            layout.instance_variable_set(:@carve_reader_name, name)
             layout.instance_variable_set(:@carve_layout_filter, filter)
             layout.instance_variable_set(:@carve_read_state, [layout.path, IncludeEdges.state(layout.path)])
           end
@@ -590,14 +579,39 @@ module Jekyll
       end
 
       def carve_layout_report(page)
-        @carve_reports[page] ||= begin
-          names = IncludeEdges.layout_chain(page)
-          names |= names.filter_map { |name| @carve_names[layouts[name]] }
-          filters = names.to_h do |name|
-            [name, layouts[name]&.instance_variable_get(:@carve_layout_filter) || @carve_layout_filter]
-          end
-          [carve_layout_inputs(names), filters]
+        @carve_reports.fetch(page) { [{}, {}, {}] }
+      end
+
+      # The renderer may supply its own first layout. Parent lookups use
+      # the site map. Keep both the reader selection and the files actually
+      # used by hooks, which may have read or copied layouts independently.
+      def record_carve_layouts(page, initial)
+        return unless @carve_selection
+
+        name = page.data["layout"].to_s
+        layout = initial[name]
+        rules = {}
+        files = {}
+        names = []
+        until rules.key?(name)
+          rules[name] = layout&.instance_variable_get(:@carve_layout_filter) || @carve_layout_filter
+          break unless layout
+
+          canonical = layout.instance_variable_get(:@carve_reader_name)
+          names << canonical if canonical.is_a?(String)
+          path, seen = layout.instance_variable_get(:@carve_read_state)
+          files[path] = seen if path
+          parent = layout.data["layout"]
+          break if parent.nil?
+
+          name = parent.to_s
+          layout = layouts[parent]
         end
+        @carve_reports[page] = [carve_layout_inputs(rules.keys | names), rules, files]
+      end
+
+      def carve_file_state(path)
+        @carve_files.fetch(path) { @carve_files[path] = IncludeEdges.state(path) }
       end
 
       def process
@@ -617,7 +631,7 @@ module Jekyll
           # individual aliases, so preserve the original reader selection.
           unless @carve_selection
             @carve_selection = layouts.dup
-            @carve_names = @carve_selection.invert
+            @carve_files = {}
           end
           regenerator.check_carve_output(document)
         end
@@ -633,7 +647,7 @@ module Jekyll
     # chain when Jekyll is about to use it, before post-render hooks.
     module LayoutUse
       def place_in_layouts(content, payload, info)
-        site.carve_layout_report(document) if site.incremental? && site.instance_variable_get(:@carve_selection)
+        site.record_carve_layouts(document, layouts) if site.incremental?
         super
       end
     end
@@ -688,6 +702,8 @@ module Jekyll
         # against today's reader before the hook has had a chance to run.
         layouts = snapshot["layouts"]
         return true unless layouts && layouts == site.carve_layout_inputs(layouts.keys)
+
+        return true if snapshot.fetch("layout_files", {}).any? { |path, seen| !site.carve_file_state(path).eql?(seen) }
 
         snapshot["includes"].any? { |path, seen| !IncludeEdges.state(path).eql?(seen) }
       end

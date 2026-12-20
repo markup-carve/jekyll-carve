@@ -252,4 +252,46 @@ RSpec.describe "Incremental output freshness" do
     site("parent_spec" => true).process
     expect(File.mtime(output)).to eq(Time.at(1))
   end
+
+  %w[reader renderer copy].each do |mode|
+    it "observes a layout supplied by a hook through #{mode}" do
+      Jekyll::Hooks.register :pages, :pre_render do |page|
+        next unless page.site.config["layout_mode_spec"] == mode
+
+        case mode
+        when "reader"
+          page.site.layouts["base"] = Jekyll::LayoutReader.new(page.site).read["alpha"]
+        when "renderer"
+          page.renderer.layouts = { "base" => page.site.layouts["alpha"] }
+        when "copy"
+          page.site.layouts["base"] = page.site.layouts["alpha"].dup
+        end
+      end
+      layout_pair
+      write("pg.crv", "---\nlayout: base\n---\nhello\n")
+      site("layout_mode_spec" => mode).process
+      link("_layouts/alpha.html", "_store/two.html")
+      site("layout_mode_spec" => mode).process
+      expect(File.read(File.join(@out, "pg.html"))).to include("<two>")
+    end
+  end
+
+  it "ignores a symbol alias for a requested layout when an include is dropped" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      current.layouts[:alt] = current.layouts["default"] if current.config["symbol_spec"]
+    end
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    drop_include("symbol_spec" => true)
+    expect(File.read(File.join(@out, "notes/pg.html"))).to include("frag alone")
+  end
+
+  it "does not watch a layout named none for an opted-out page" do
+    write("pg.crv", "---\nlayout: none\n---\nhello\n")
+    site.process
+    output = File.join(@out, "pg.html")
+    File.utime(1, 1, output)
+    write("_layouts/none.html", "<main>{{ content }}</main>")
+    site.process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
 end
