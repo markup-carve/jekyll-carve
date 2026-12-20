@@ -415,4 +415,64 @@ RSpec.describe "Incremental dependencies across renders" do
     site("late_data_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("new")
   end
+
+  it "settles only once when the collection and hook owner are both documents" do
+    write("_documents/x.crv", "---\n---\nhello\n")
+    options = { "collections" => { "documents" => { "output" => true } } }
+    site(**options).process
+    output = File.join(@out, "documents/x.html")
+    File.utime(1, 1, output)
+    site(**options).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
+
+  it "retains write ordering for conflicting URLs" do
+    %w[a b].each { |name| write("#{name}.crv", "---\npermalink: /pg.html\n---\nbody #{name}\n") }
+    results = Array.new(3) do
+      site.process
+      File.read(File.join(@out, "pg.html"))
+    end
+    expect(results.uniq.length).to eq(1)
+  end
+
+  it "invalidates changes in transitive site registrations" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["transitive_spec"]
+
+      path = current.in_source_dir("_custom/new")
+      path = current.in_source_dir("_custom/old") unless File.exist?(path)
+      middle = current.in_source_dir("_custom/middle")
+      current.regenerator.add_dependency(current.in_source_dir("pg.crv"), middle)
+      current.regenerator.add_dependency(middle, path)
+      current.pages.first.content = File.read(path)
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_custom/middle", "middle")
+    write("_custom/old", "old")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "transitive_spec" => true).process }
+    write("_custom/new", "new")
+    destinations.reverse_each do |dest|
+      site(dest, "transitive_spec" => true).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "checks rule changes for a renderer supplied by another reader" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["extra_filter_spec"]
+
+      page.site.exclude = page.site.exclude - ["*.html"]
+      page.renderer.layouts = Jekyll::LayoutReader.new(page.site).read
+    end
+    write("pg.crv", "---\nlayout: default\n---\nhello\n")
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    site("extra_filter_spec" => true, "exclude" => ["*.html"]).process
+    output = File.join(@out, "pg.html")
+    expect(File.read(output)).to include("<main>")
+    site("extra_filter_spec" => true, "exclude" => ["*.html", "default.html"]).process
+    expect(File.read(output)).not_to include("<main>")
+  end
 end

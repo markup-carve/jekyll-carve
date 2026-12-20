@@ -15,6 +15,7 @@ module Jekyll
         @changed = Set.new
         @covered = Set.new
         @paths = {}
+        @owners = {}
         @document_paths = {}.compare_by_identity
         @converters = site.converters.grep(Jekyll::Carve::Converter)
         @tracked = {}
@@ -101,6 +102,11 @@ module Jekyll
         end
 
         path = IncludeEdges.output_path(copy)
+        if (previous = @owners[path])
+          @stale.add(previous)
+          @stale.add(key)
+        end
+        @owners[path] = key
         @document_paths[document] = path
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)

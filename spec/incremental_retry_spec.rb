@@ -318,8 +318,8 @@ RSpec.describe "Incremental output freshness" do
     Jekyll::Hooks.register :site, :post_read do |current|
       next unless current.config["discard_spec"]
 
-      current.config["exclude"] = current.exclude - ["default.crv"]
-      Jekyll::LayoutReader.new(current).read
+      current.exclude = current.exclude - ["default.crv"]
+      raise "discarded reader still restricted" unless Jekyll::LayoutReader.new(current).read.key?("default")
     end
     write("_layouts/default.crv", "<main>{{ content }}</main>")
     drop_include("discard_spec" => true, "exclude" => ["default.crv"])

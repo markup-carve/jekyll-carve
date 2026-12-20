@@ -14,6 +14,7 @@ module Jekyll
         @carve_layout_states = {}
         @carve_graph = nil
         @carve_writers = nil
+        @carve_written = {}.compare_by_identity
         @carve_unwritten = {}
         @carve_reports = {}.compare_by_identity
         super
@@ -34,6 +35,8 @@ module Jekyll
       def carve_layout_state(path, seen)
         @carve_layout_states.fetch(path) { @carve_layout_states[path] = seen }
       end
+
+      attr_reader :carve_reader_filter
 
       def carve_raw_request
         @carve_raw
@@ -90,6 +93,9 @@ module Jekyll
       def carve_written(page)
         return unless incremental? && @carve_reports
 
+        return if @carve_written[page]
+
+        @carve_written[page] = true
         # A permalink can pass to another source and later return. Only the
         # most recent writer may accept its snapshot at this path.
         @carve_writers ||= OutputWriters.new(regenerator.metadata)
@@ -140,6 +146,7 @@ module Jekyll
           return super unless converter
 
           @carve_document = document
+          @carve_reader_filter = IncludeEdges.layout_filter(self)
           @carve_key = converter.include_edges_key(document)
           @carve_keys = [@carve_key, in_source_dir(document.relative_path)]
           if document.is_a?(Page) && document.path.is_a?(String) && !document.path.include?("\0")

@@ -16,10 +16,22 @@ module Jekyll
       def select(&block)
         return super unless block
 
-        super.tap do |selected|
-          selected.extend(ReaderMap)
-          selected.instance_variable_set(:@carve_layout_filter, @carve_layout_filter)
-        end
+        retain_filter(super)
+      end
+      alias filter select
+
+      def reject(&block)
+        return super unless block
+
+        retain_filter(super)
+      end
+
+      private
+
+      def retain_filter(selected)
+        selected.extend(ReaderMap)
+        selected.instance_variable_set(:@carve_layout_filter, @carve_layout_filter)
+        selected
       end
     end
 
@@ -173,6 +185,7 @@ module Jekyll
         @key = key
         @external = external
         @requested = requested
+        @reader = site.carve_reader_filter
         @raw = site.carve_raw_request
         @rules = {}
         @files = {}
@@ -200,6 +213,9 @@ module Jekyll
       end
 
       def self.resolution_changed?(site, snapshot)
+        return true if snapshot["filter"] && snapshot["filter"] != IncludeEdges.layout_filter(site)
+        return true if snapshot.fetch("registrations", {}).any? { |key, inputs| site.carve_registrations(key) != inputs }
+
         snapshot.fetch("resolutions", {}).any? do |name, (path, prior)|
           paths = site.includes_load_paths.map { |dir| Jekyll::PathManager.join(dir, name) }
           paths.take(prior.size + 1) != prior + [path]
@@ -242,11 +258,14 @@ module Jekyll
 
       def snapshot(destination)
         direct, indirect = @external.observations(@key, @dependencies, @files)
+        paths = direct.keys | indirect.keys | @files.keys
         {
+          "filter" => @late_reader ? @reader : nil,
+          "registrations" => paths.to_h { |path| [path, @external.initial(path)] },
           "destination" => destination, "registered" => @external.initial(@key),
           "raw" => @raw, "indirect" => indirect, "resolutions" => @resolutions,
           "source" => @entry["mtime"], "includes" => direct,
-          "upstream" => @external.coverage(direct.keys | indirect.keys | @files.keys),
+          "upstream" => @external.coverage(paths),
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
@@ -262,6 +281,7 @@ module Jekyll
         end
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
+        @late_reader = true if @rules[@name] && @rules[@name] != @reader
         if first
           @initial.merge!(site.carve_initial_inputs([@name]))
         else
@@ -271,6 +291,7 @@ module Jekyll
 
       def use(site, layout)
         @rules[@name] = layout.instance_variable_get(:@carve_layout_filter) || @rules[@name] if @name
+        @late_reader = true if @rules[@name] && @rules[@name] != @reader
         path, seen = layout.instance_variable_get(:@carve_read_state)
         if path
           @files[path] = site.carve_layout_state(path, seen)
