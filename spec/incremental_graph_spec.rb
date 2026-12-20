@@ -245,4 +245,46 @@ RSpec.describe "Incremental dependencies across renders" do
     site("raw_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("new")
   end
+
+  it "refreshes an include when a higher-priority file becomes available" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["priority_spec"]
+
+      current.includes_load_paths << current.in_source_dir("_theme")
+    end
+    write("pg.crv", "---\n---\n{% include header.html %}")
+    write("_theme/header.html", "old")
+    site("priority_spec" => true).process
+    write("_includes/header.html", "new")
+    site("priority_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  it "checks Liquid data even when placement is disabled" do
+    write("pg.crv", "---\nlayout: none\n---\nvalue {{ layout.label }}")
+    write("_layouts/none.html", "---\nlabel: old\n---\n{{ content }}")
+    site.process
+    write("_layouts/none.html", "---\nlabel: new\n---\n{{ content }}")
+    site.process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  it "propagates a dependency moving to a new permalink" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["moved_spec"]
+
+      current.pages.sort_by!(&:name)
+      current.pages.last.data["permalink"] = current.config["moved_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["moved_spec"] && page.name == "a.crv"
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("a.crv"), page.site.in_source_dir("z.crv"))
+      page.content = page.site.pages.last.data["permalink"]
+    end
+    %w[a z].each { |name| write("#{name}.crv", "---\n---\nhello\n") }
+    site("moved_spec" => "/before/").process
+    site("moved_spec" => "/after/").process
+    expect(File.read(File.join(@out, "a.html"))).to include("after")
+  end
 end

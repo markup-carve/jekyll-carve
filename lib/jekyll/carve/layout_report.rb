@@ -154,8 +154,29 @@ module Jekyll
         @files = {}
         @inputs = {}
         @initial = requested && requested != "none" ? site.carve_initial_inputs([requested]) : {}
-        @initial.merge!(site.carve_initial_inputs([@raw])) unless @raw.nil? || @raw == "none"
+        @incomplete = !requested.nil? && @raw.nil?
+        @initial.merge!(site.carve_initial_inputs([@raw])) if !@raw.nil? && site.carve_liquid_data?
+        @resolutions = {}
         @dependencies = {}
+      end
+
+      def include_choice(name, path, site)
+        candidates = self.class.candidates(site, name, path)
+        @resolutions[String.new(name)] = [path, candidates]
+        candidates.each { |candidate| dependency(candidate) }
+      end
+
+      def self.candidates(site, name, path)
+        paths = site.includes_load_paths.map { |dir| Jekyll::PathManager.join(dir, name) }
+        index = paths.index(path)
+        index ? paths.take(index) : []
+      end
+
+      def self.resolution_changed?(site, snapshot)
+        snapshot.fetch("resolutions", {}).any? do |name, (path, prior)|
+          paths = site.includes_load_paths.map { |dir| Jekyll::PathManager.join(dir, name) }
+          paths.take(prior.size + 1) != prior + [path]
+        end
       end
 
       def dependency(path)
@@ -181,7 +202,7 @@ module Jekyll
         direct, indirect = @external.observations(@key, @dependencies, @files)
         snapshots[@output] = {
           "destination" => IncludeEdges.resolve(page.site.dest),
-          "raw" => @raw, "indirect" => indirect,
+          "raw" => @raw, "indirect" => indirect, "resolutions" => @resolutions,
           "source" => @entry["mtime"], "includes" => direct,
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
@@ -248,6 +269,15 @@ module Jekyll
     # Jekyll 4.4 shares a parsed Liquid template between documents.
     # A later registration can see a newer file than the cached template.
     module CachedPartial
+      def locate_include_file(context, file, safe)
+        super.tap do |path|
+          site = context.registers[:site]
+          next if is_a?(Jekyll::Tags::IncludeRelativeTag)
+
+          site.carve_include_choice(file, path) if path && site.incremental?
+        end
+      end
+
       def load_cached_partial(path, context)
         site = context.registers[:site]
         super.tap do |partial|
@@ -260,7 +290,10 @@ module Jekyll
 
     module CachedInclusion
       def render(context)
-        @carve_state ||= [IncludeEdges.state(path)] if site.incremental?
+        if site.incremental?
+          site.carve_include_choice(name, path)
+          @carve_state ||= [IncludeEdges.state(path)]
+        end
         super.tap { site.carve_inclusion(path, @template, @carve_state.first) if @carve_state }
       end
     end

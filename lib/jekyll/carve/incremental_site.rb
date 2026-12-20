@@ -39,6 +39,14 @@ module Jekyll
         @carve_graph ||= OutputGraph.new(self)
       end
 
+      def carve_liquid_data?
+        @carve_document.render_with_liquid?
+      end
+
+      def carve_include_choice(name, path)
+        carve_layout_report(@carve_document).include_choice(name, path, self) if @carve_key
+      end
+
       def carve_inclusion(path, partial, seen = nil)
         # LiquidRenderer can wrap the same parsed template in several files.
         template = partial.instance_variable_get(:@template) || partial

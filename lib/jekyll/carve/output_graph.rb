@@ -18,11 +18,15 @@ module Jekyll
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
-        propagate
+        propagate(@changed.to_a)
       end
 
       def stale?(key)
         @stale.include?(key)
+      end
+
+      def changed(key)
+        propagate([key]) if @changed.add?(key)
       end
 
       def covered?(key)
@@ -40,7 +44,10 @@ module Jekyll
         return if copy.is_a?(Document) && !copy.write?
 
         snapshot = outputs[IncludeEdges.output_path(copy)]
-        return unless snapshot && snapshot["destination"] == @destination
+        unless snapshot && snapshot["destination"] == @destination
+          @changed.add(key)
+          return
+        end
 
         @covered.add(key)
         register(key, snapshot["includes"])
@@ -57,6 +64,8 @@ module Jekyll
       end
 
       def selection_changed?(snapshot, document)
+        return true if LayoutReport.resolution_changed?(@site, snapshot)
+
         requested = document.data["layout"]
         return true unless requested&.to_s == snapshot["requested"] && LayoutSelection.key(requested).eql?(snapshot["raw"])
 
@@ -69,8 +78,7 @@ module Jekyll
         !renderer.inputs(initial.keys).eql?(initial)
       end
 
-      def propagate
-        pending = @changed.to_a
+      def propagate(pending)
         until pending.empty?
           key = pending.pop
           @consumers[key]&.each do |consumer|
