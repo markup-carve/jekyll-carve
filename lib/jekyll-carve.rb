@@ -153,18 +153,14 @@ module Jekyll
         regenerator = site.regenerator
         return if !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
 
-        live = Hash.new { |hash, key| hash[key] = Set.new }
         layouts = Hash.new { |hash, key| hash[key] = Set.new }
         (site.pages + site.documents).each do |page|
           next unless page.is_a?(Jekyll::Page) || page.is_a?(Jekyll::Document)
 
           key = include_edges_key(page)
-          next unless key
-
-          live[key] << Jekyll::Carve::IncludeEdges.output_path(page)
-          layouts[key].merge(layout_chain(site, page.data["layout"]))
+          layouts[key].merge(layout_chain(site, page.data["layout"])) if key
         end
-        Jekyll::Carve::IncludeEdges.reconcile(regenerator, live, layouts)
+        Jekyll::Carve::IncludeEdges.reconcile(regenerator, layouts)
       end
 
       # The layout names a page requests, its own and each one's parent,

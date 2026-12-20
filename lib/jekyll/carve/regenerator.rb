@@ -206,27 +206,23 @@ module Jekyll
 
       # After every page rendered, so the order of pages generated from one
       # source does not matter: retire each watch a page's previous render
-      # reported that no page of the source reports any more. `live` maps
-      # each Carve page's key to its pages' output paths in this build, and
-      # `layouts` to the layout names they request: a watch on a file named
-      # like one is never retired, as Jekyll cannot register a missing layout.
-      def reconcile(regenerator, live, layouts)
-        reports = regenerator.carve_reports.group_by { |(key, _), _| key }
-        (live.keys | reports.keys).each do |key|
+      # reported that no page of the source reports any more. A page that
+      # left the build keeps its list: its output may come back unrendered.
+      # `layouts` maps each key to the layout names its pages request; a watch
+      # on such a file is never retired, as Jekyll cannot register a missing
+      # layout.
+      def reconcile(regenerator, layouts)
+        regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
-          next unless entry && (entry.key?(OWNERS) || reports.key?(key))
-
-          retire(entry, reports.fetch(key, []), live.fetch(key, Set.new), layouts.fetch(key, Set.new))
+          retire(entry, reports, layouts.fetch(key, Set.new)) if entry
         end
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports, live, layouts)
+      def retire(entry, reports, layouts)
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
-        # A page whose output moved no longer reports for its old path.
-        gone = owners.keys.reject { |output| live.include?(output) }
-        dropped = gone.flat_map { |output| owners.delete(output) }
+        dropped = []
         reports.each do |(_, page), reported|
           output = output_path(page)
           previous = Array(owners[output])
@@ -244,10 +240,15 @@ module Jekyll
         end
       end
 
-      # Named like a requested layout, subdirectories included.
+      # Named like a requested layout, subdirectories included, or a symlink
+      # to such a file.
       def layout_file?(path, layouts)
-        stem = path.delete_suffix(File.extname(path))
-        layouts.any? { |name| stem.end_with?("/#{name}") }
+        paths = [path]
+        paths << File.expand_path(File.readlink(path), File.dirname(path)) if File.symlink?(path)
+        paths.any? do |candidate|
+          stem = candidate.delete_suffix(File.extname(candidate))
+          layouts.any? { |name| stem.end_with?("/#{name}") }
+        end
       end
 
       # A page's output path under the destination, whatever the root is.

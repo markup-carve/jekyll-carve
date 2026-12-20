@@ -805,7 +805,7 @@ RSpec.describe "Carve includes in a site build" do
     end
   end
 
-  it "retires the watches of a generated page whose URL changed" do
+  it "keeps the watches of a generated page whose URL changed, as its output may come back" do
     write("_includes/withleaf.crv", "bee\n\n{{ moved-leaf.crv }}\n")
     write("renamed.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
     parts = { "old" => "withleaf" }
@@ -817,10 +817,13 @@ RSpec.describe "Carve includes in a site build" do
       touch_later("_includes/withleaf.crv")
       build({}, incremental: true)
       expect(output("new.html")).to include("bee alone")
-      write("_includes/moved-leaf.crv", "leaf\n")
-      age_output("new.html")
+      parts.delete("new")
+      parts["old"] = "withleaf"
+      write("_includes/withleaf.crv", "bee\n\n{{ moved-leaf.crv }}\n")
       build({}, incremental: true)
-      expect(output_aged?("new.html")).to be(true)
+      write("_includes/moved-leaf.crv", "leaf\n")
+      build({}, incremental: true)
+      expect(output("old.html")).to include("leaf")
     end
   end
 
@@ -936,6 +939,19 @@ RSpec.describe "Carve includes in a site build" do
     write("_layouts/parts/absent4.crv", "<main class=\"back\">{{ content }}</main>\n")
     build({}, incremental: true)
     expect(output("subdir.html")).to match(/class="back".*kay alone/m)
+  end
+
+  it "keeps a watch on a missing layout an include symlink names under another name" do
+    File.symlink(File.join(@dir, "src", "_layouts", "absent5.crv"), File.join(@dir, "src", "_includes", "lay.crv"))
+    write("_includes/m.crv", "em\n\n{{ lay.crv }}\n")
+    write("aliaslay.crv", "---\nlayout: absent5\nrender_with_liquid: false\n---\n\n{{ _includes/m.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/m.crv", "em alone\n")
+    touch_later("_includes/m.crv")
+    build({}, incremental: true)
+    write("_layouts/absent5.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("aliaslay.html")).to match(/class="back".*em alone/m)
   end
 
   it "keeps watching a repaired symlink include once it resolves" do
