@@ -25,24 +25,48 @@ module Jekyll
 
     # Freeze reader choices before document hooks mutate the layout objects.
     class LayoutSelection
-      Choice = Struct.new(:file, :parent)
+      def initialize(site, layouts, baseline: nil, request: nil)
+        @baseline = baseline
+        @choices = {}
+        if baseline
+          # Only walk the requested chain per document. Other names first
+          # supplied by document hooks use the pre-hook reader snapshot.
+          name = request
+          until name.nil? || @choices.key?(name)
+            layout = layouts[name]
+            @choices[name] = choice(site, layout)
+            break unless layout
 
-      def initialize(site, layouts)
-        @choices = layouts.transform_values do |layout|
-          next unless layout
-
-          file = layout.instance_variable_get(:@carve_read_state)
-          unless file
-            path = layout.path if layout.respond_to?(:path)
-            file = [path, path && site.carve_file_state(path)]
+            name = layout.data["layout"]
+            layouts = site.layouts
           end
-          parent = layout.data["layout"] if layout.respond_to?(:data)
-          Choice.new(file, self.class.key(parent))
+        else
+          @choices = layouts.transform_values { |layout| choice(site, layout) }
         end
       end
 
+      def choice(site, layout)
+        return unless layout
+
+        file = layout.instance_variable_get(:@carve_read_state)
+        unless file
+          path = layout.path if layout.respond_to?(:path)
+          file = [path, path && site.carve_file_state(path)]
+        end
+        parent = layout.data["layout"] if layout.respond_to?(:data)
+        # Jekyll loads metadata before configured plugins. Store only
+        # built-in types and distinguish unsupported keys from no parent.
+        { "file" => file, "parent" => self.class.key(parent), "has_parent" => !parent.nil? }
+      end
+
       def inputs(names)
-        names.to_h { |name| [name, @choices[name]] }
+        names.to_h do |name|
+          [name, @choices.fetch(name) { @baseline&.fetch(name, nil) }]
+        end
+      end
+
+      def fetch(name, default)
+        @choices.fetch(name, default)
       end
 
       # Unknown plugin keys may hold objects that Marshal cannot persist.
@@ -59,7 +83,8 @@ module Jekyll
     class LayoutReport
       attr_reader :rules, :files, :inputs, :initial, :requested
 
-      def initialize(requested, site)
+      def initialize(requested, site, external)
+        @external = external
         @requested = requested
         @rules = {}
         @files = {}
@@ -84,7 +109,7 @@ module Jekyll
         return snapshots.delete(@output) if @incomplete
 
         snapshots[@output] = {
-          "source" => @entry["mtime"], "includes" => @dependencies,
+          "source" => @entry["mtime"], "includes" => @external.merge(@dependencies),
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
@@ -116,7 +141,7 @@ module Jekyll
           canonical = layout.instance_variable_get(:@carve_reader_name)
           if canonical
             selection = site.carve_layout_inputs([canonical])
-            @inputs.merge!(selection) if selection[canonical]&.file == [path, seen]
+            @inputs.merge!(selection) if selection[canonical]&.fetch("file") == [path, seen]
           end
         elsif layout.respond_to?(:path) && layout.path
           @files[layout.path] = IncludeEdges.state(layout.path)

@@ -672,4 +672,78 @@ RSpec.describe "Incremental output freshness" do
     site("date_spec" => true, "supply_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
   end
+
+  it "loads persisted choices before the configured plugin is required" do
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: default\n---\nhello\n")
+    script = <<~'RUBY'
+      require "jekyll"
+      build = Jekyll::Site.new(Jekyll.configuration(
+        "source" => ARGV[0], "destination" => ARGV[1], "quiet" => true,
+        "incremental" => true, "plugins" => ["jekyll-carve"]
+      ))
+      build.process
+    RUBY
+    run = -> { system(RbConfig.ruby, "-I#{File.expand_path('../lib', __dir__)}", "-e", script, @source, @out) }
+    expect(run.call).to be(true)
+    output = File.join(@out, "pg.html")
+    File.utime(1, 1, output)
+    expect(run.call).to be(true)
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
+
+  it "records dependencies added in a site post-render hook" do
+    Jekyll::Hooks.register :site, :post_render do |current|
+      next unless current.config["site_dep_spec"]
+
+      page = current.pages.first
+      path = current.in_source_dir("_custom/data")
+      current.regenerator.add_dependency(current.in_source_dir(page.relative_path), path)
+      page.output = "#{page.output}#{File.read(path)}"
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_custom/data", "old")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "site_dep_spec" => true).process }
+    write("_custom/data", "new")
+    destinations.reverse_each do |dest|
+      site(dest, "site_dep_spec" => true).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "observes layout choices made by an earlier page" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.sort_by!(&:name) if current.config["earlier_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["earlier_spec"] && page.name == "a.md"
+
+      page.site.layouts["base"] = page.site.layouts["preferred"] || page.site.layouts["fallback"]
+    end
+    write("a.md", "---\nregenerate: true\n---\nfirst\n")
+    write("pg.crv", "---\nlayout: base\n---\nhello\n")
+    write("_layouts/fallback.html", "<main>{{ content }}</main>")
+    site("earlier_spec" => true).process
+    write("_layouts/preferred.html", "<article>{{ content }}</article>")
+    site("earlier_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
+
+  it "distinguishes integer and floating point parent keys" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["numeric_spec"]
+
+      current.layouts[1] = current.layouts["first"]
+      current.layouts[1.0] = current.layouts["second"]
+      current.layouts["child"].data["layout"] = current.config["numeric_spec"]
+    end
+    write("pg.crv", "---\nlayout: child\n---\nhello\n")
+    write("_layouts/child.html", "{{ content }}")
+    write("_layouts/first.html", "<main>{{ content }}</main>")
+    write("_layouts/second.html", "<article>{{ content }}</article>")
+    site("numeric_spec" => 1).process
+    site("numeric_spec" => 1.0).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
 end

@@ -566,13 +566,14 @@ module Jekyll
     # without rolling back plugin changes or already written files.
     module RetryBuild
       def render
+        @carve_external ||= {}
         @carve_selection = nil
         @carve_reports = {}.compare_by_identity
         super
       end
 
       def carve_layout_inputs(names)
-        @carve_selection.inputs(names)
+        @carve_effective.inputs(names)
       end
 
       def carve_initial_inputs(names)
@@ -584,17 +585,22 @@ module Jekyll
       end
 
       def carve_dependency(key, path)
-        return unless @carve_key && key == @carve_key
+        return unless @carve_external && key
 
         path = path.to_path if path.respond_to?(:to_path)
         return unless path.is_a?(String)
 
-        carve_layout_report(@carve_document).dependency(path)
+        if key == @carve_key
+          carve_layout_report(@carve_document).dependency(path)
+        else
+          external = (@carve_external[key] ||= {})
+          external[path] = IncludeEdges.state(path) unless external.key?(path)
+        end
       end
 
       def carve_layout_report(page)
         @carve_reports ||= {}.compare_by_identity
-        @carve_reports[page] ||= LayoutReport.new(@carve_requested, self)
+        @carve_reports[page] ||= LayoutReport.new(@carve_requested, self, @carve_external[@carve_key] ||= {})
       end
 
       def carve_written(page)
@@ -609,6 +615,7 @@ module Jekyll
         regenerator.carve_pending.clear
         return super unless incremental?
 
+        @carve_external = {}
         destination = IncludeEdges.resolve(dest)
         @carve_failed ||= Set.new
         @carve_retry = @carve_incomplete || @carve_failed.include?(destination)
@@ -619,6 +626,7 @@ module Jekyll
           @carve_incomplete = false
         end
       ensure
+        @carve_external = nil
         @carve_retry = false
       end
 
@@ -640,7 +648,8 @@ module Jekyll
           requested = document.data["layout"]
           @carve_requested = String.new(requested.to_s) unless requested.nil?
           initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
-          @carve_initial = initial.equal?(layouts) ? @carve_selection : LayoutSelection.new(self, initial)
+          @carve_effective = LayoutSelection.new(self, layouts, baseline: @carve_selection, request: @carve_requested)
+          @carve_initial = initial.equal?(layouts) ? @carve_effective : LayoutSelection.new(self, initial)
           regenerator.check_carve_output(document, @carve_key)
         end
         super
@@ -705,10 +714,10 @@ module Jekyll
         # A render hook may have supplied the layout. Check those names
         # against today's reader before the hook has had a chance to run.
         initial = snapshot["renderer"]
-        return true unless initial && initial == site.carve_initial_inputs(initial.keys)
+        return true unless initial && initial.eql?(site.carve_initial_inputs(initial.keys))
 
         layouts = snapshot["layouts"]
-        return true unless layouts && layouts == site.carve_layout_inputs(layouts.keys)
+        return true unless layouts && layouts.eql?(site.carve_layout_inputs(layouts.keys))
 
         return true if snapshot.fetch("layout_files", {}).any? { |path, seen| !site.carve_file_state(path).eql?(seen) }
 
