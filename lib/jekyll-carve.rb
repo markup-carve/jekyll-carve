@@ -8,6 +8,7 @@ require "jekyll"
 require "carve"
 
 require "jekyll/carve/version"
+require "jekyll/carve/regenerator"
 
 module Jekyll
   module Carve
@@ -533,7 +534,7 @@ module Jekyll
         return unless regenerator.respond_to?(:add_dependency)
 
         key = regenerator_key(document)
-        # Jekyll walks dependencies with no visited set; a self-edge recurses forever.
+        # A self-edge adds nothing: Jekyll checks the page's own mtime anyway.
         regenerator.add_dependency(key, target) unless key == target
       end
 
