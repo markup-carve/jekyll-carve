@@ -63,6 +63,7 @@ module Jekyll
         parent, = frames.last
         @low[parent] = [@low[parent], @low[node]].min if parent
         settle(node) if @low[node] == @index[node]
+        frames.last[1] = @deps[parent].size if parent && cache[node] && !@on_stack[node]
         frames
       end
 
