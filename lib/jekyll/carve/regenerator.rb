@@ -106,42 +106,55 @@ module Jekyll
       end
     end
 
-    # Keeps a Carve page's dependencies from answering modified forever.
+    # Keeps a Carve page's include edges from answering modified forever.
     #
     # Jekyll resets a page's `deps` only when the page file itself changes,
     # and a dependency whose file is gone answers modified on every check. So
-    # when a Carve page renders, an edge to a file that no longer exists is
-    # turned into a watch under `carve_watch` (path to file state), which
-    # fires when the file comes back or changes. Edges to existing files are
-    # left alone: they never cause a rebuild on their own, and they may belong
-    # to Liquid, a layout, another plugin or another page generated from the
-    # same source. An include that did not resolve is watched the same way.
+    # when a Carve page renders, an include edge to a file that no longer
+    # exists is turned into a watch under `carve_watch` (path to file state),
+    # which fires when the file comes back or changes. Include edges are the
+    # ones Carve registered (`carve_targets`), or for metadata written before
+    # that list existed, edges to Carve files. Other edges (layouts, Liquid,
+    # plugins) keep Jekyll's behavior, and edges to existing files are left
+    # alone: they may also belong to another page generated from the same
+    # source. An include that did not resolve is watched the same way. Jekyll
+    # resets all of it when the page file itself changes.
     module IncludeEdges
       WATCH = "carve_watch"
+      TARGETS = "carve_targets"
 
       module_function
 
       # A page whose own file changed is re-added as Jekyll does for an own
       # change (edges reset; every hook, Liquid and Carve register theirs
       # again during this render). Jekyll skips that when a dependency
-      # answered modified first, and the page would rebuild once more. Edges
-      # to gone files are carried over as watches, since nothing can register
-      # a file that does not exist (a deleted layout).
-      def forget(regenerator, key)
+      # answered modified first, and the page would rebuild once more.
+      def forget(regenerator, key, &carve_file)
         entry = regenerator.metadata[key]
         return unless entry
 
-        gone = entry["deps"].reject { |dep| File.exist?(dep) }
+        targets = Array(entry[TARGETS])
+        gone, other = entry["deps"].reject { |dep| File.exist?(dep) }
+                                   .partition { |dep| targets.include?(dep) || carve_file&.call(dep) }
         if stale?(key, entry)
+          # A gone edge nobody can register again (a deleted layout) is kept,
+          # as Jekyll's own reset would have kept it on this path.
           regenerator.add(key)
-          entry = regenerator.metadata[key]
+          regenerator.metadata[key]["deps"] |= other
+          return
         end
+
         entry["deps"] -= gone
         gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
       end
 
       def record(regenerator, key, target)
         regenerator.add_dependency(key, target)
+        entry = regenerator.respond_to?(:metadata) ? regenerator.metadata[key] : nil
+        return unless entry && entry["deps"].include?(target)
+
+        targets = (entry[TARGETS] ||= [])
+        targets << target unless targets.include?(target)
       end
 
       def watch(regenerator, key, target)
@@ -207,15 +220,6 @@ module Jekyll
         super
       end
 
-      # Watches survive Jekyll's own reset of an edited page: what they watch
-      # does not exist, so no render can register it again.
-      def add(path)
-        watch = metadata.dig(path, IncludeEdges::WATCH)
-        result = super
-        metadata[path][IncludeEdges::WATCH] = watch if watch && metadata[path]
-        result
-      end
-
       def add_dependency(path, dependency)
         IncludeEdges.refresh(self, dependency) unless disabled?
         super
@@ -232,7 +236,7 @@ module Jekyll
           next if key.nil? || forgotten.key?(key)
 
           forgotten[key] = true
-          IncludeEdges.forget(self, key)
+          IncludeEdges.forget(self, key) { |path| converter.matches(File.extname(path)) }
         end
       end
 
