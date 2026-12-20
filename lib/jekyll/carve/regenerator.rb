@@ -482,9 +482,8 @@ module Jekyll
 
       # A page's output path, under the destination's real path so a
       # symlinked destination is the same output and another one is not.
-      def output_path(page)
-        dest = page.site.dest
-        relative = page.destination(dest).delete_prefix(File.join(dest, ""))
+      def output_path(page, dest = page.site.dest)
+        relative = File.path(page.destination(dest)).delete_prefix(File.join(dest, ""))
         File.join(resolve(dest), relative)
       end
 
@@ -608,8 +607,9 @@ module Jekyll
 
         path = IncludeEdges.output_path(document)
         snapshot = entry.dig(IncludeEdges::OUTPUTS, path)
-        if !snapshot || site.carve_graph.stale?(key) || snapshot["requested"] != document.data["layout"]&.to_s ||
-           !snapshot["raw"].eql?(site.carve_raw_request) || output_changed?(snapshot, entry)
+        if !snapshot || !File.exist?(path) || snapshot["requested"] != document.data["layout"]&.to_s ||
+           !snapshot["raw"].eql?(site.carve_raw_request) || site.carve_registrations(key) != snapshot["registered"] ||
+           output_changed?(snapshot, entry) || site.carve_graph.stale?(key)
           site.carve_graph.changed(key)
           carve_pending[document] = true
         end

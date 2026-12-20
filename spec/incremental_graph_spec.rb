@@ -373,4 +373,46 @@ RSpec.describe "Incremental dependencies across renders" do
     site(**config).process
     expect(File.read(File.join(@out, "pg.html"))).to include("new")
   end
+
+  it "invalidates a snapshot after a static file overwrites the output" do
+    write("pg.crv", "---\n---\nrendered\n")
+    write("pg.html", "static")
+    site("exclude" => ["pg.html"]).process
+    site("exclude" => ["pg.crv"]).process
+    expect(File.read(File.join(@out, "pg.html"))).to eq("static")
+    site("exclude" => ["pg.html"]).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("rendered")
+  end
+
+  it "checks new site registrations independently of shared metadata" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["registration_spec"]
+
+      path = current.in_source_dir("_custom/new")
+      path = current.in_source_dir("_custom/old") unless File.exist?(path)
+      current.regenerator.add_dependency(current.in_source_dir("pg.crv"), path)
+      current.pages.first.content = File.read(path)
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_custom/old", "old")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "registration_spec" => true).process }
+    write("_custom/new", "new")
+    destinations.reverse_each do |dest|
+      site(dest, "registration_spec" => true).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "tracks Liquid data introduced by a late hook" do
+    Jekyll::Hooks.register :pages, :pre_render, priority: :low do |page|
+      page.content = "label {{ layout.label }}" if page.site.config["late_data_spec"]
+    end
+    write("pg.crv", "---\nlayout: none\n---\nhello\n")
+    write("_layouts/none.html", "---\nlabel: old\n---\n{{ content }}")
+    site("late_data_spec" => true).process
+    write("_layouts/none.html", "---\nlabel: new\n---\n{{ content }}")
+    site("late_data_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
 end

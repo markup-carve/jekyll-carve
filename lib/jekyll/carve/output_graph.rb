@@ -38,7 +38,7 @@ module Jekyll
       end
 
       def paths(key)
-        @paths.fetch(key, []).sort
+        @paths[key]&.sort
       end
 
       def rendered(key, document)
@@ -93,6 +93,7 @@ module Jekyll
         copy = document.clone(freeze: false)
         copy.instance_variable_set(:@renderer, nil)
         copy.instance_variable_set(:@destination, nil)
+        @paths[key] ||= []
         if copy.is_a?(Document) && !copy.write?
           hidden = @site.regenerator.metadata.dig(key, "carve_unwritten", @destination)
           track(key, document, hidden) if hidden
@@ -101,7 +102,7 @@ module Jekyll
 
         path = IncludeEdges.output_path(copy)
         @document_paths[document] = path
-        (@paths[key] ||= []) << path
+        @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
         unless snapshot && snapshot["destination"] == @destination
           @changed.add(key)
@@ -117,7 +118,7 @@ module Jekyll
         register(key, snapshot["includes"])
         register(key, snapshot["layout_files"])
         register(key, snapshot.fetch("indirect", {}))
-        @changed.add(key) if selection_changed?(snapshot, document)
+        @changed.add(key) if snapshot["registered"] != @site.carve_registrations(key) || selection_changed?(snapshot, document)
       end
 
       def register(key, observations)
@@ -166,8 +167,8 @@ module Jekyll
         end
       end
 
-      def replace(page, report)
-        path = IncludeEdges.output_path(page)
+      def replace(page, report, dest)
+        path = IncludeEdges.output_path(page, dest)
         @owners.delete(path)&.each { |outputs| outputs.delete(path) }
         outputs = report&.written(page)
         @owners[path] = [outputs] if outputs

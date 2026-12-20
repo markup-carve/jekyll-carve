@@ -82,6 +82,14 @@ module Jekyll
         @metadata_keys = {}
       end
 
+      def before_documents
+        @initial ||= @edges.transform_values { |targets| targets.keys.sort }
+      end
+
+      def initial(key)
+        @initial.fetch(key, [])
+      end
+
       def normalize(path)
         key = path.respond_to?(:to_path) ? path.to_path : path
         return unless key.is_a?(String)
@@ -94,7 +102,7 @@ module Jekyll
         graph = @regenerator.site.carve_graph
         paths.each_with_object({}) do |path, known|
           current = graph.paths(path)
-          known[path] = current if !current.empty? || @active.key?(path)
+          known[path] = current if current || @active.key?(path)
         end
       end
 
@@ -171,9 +179,13 @@ module Jekyll
         @inputs = {}
         @initial = requested && requested != "none" ? site.carve_initial_inputs([requested]) : {}
         @incomplete = !requested.nil? && @raw.nil?
-        @initial.merge!(site.carve_initial_inputs([@raw])) if !@raw.nil? && site.carve_liquid_data?
+        @data_choice = site.carve_initial_inputs([@raw]) unless @raw.nil?
         @resolutions = {}
         @dependencies = {}
+      end
+
+      def liquid_data
+        @initial.merge!(@data_choice) if @data_choice
       end
 
       def include_choice(name, path, states)
@@ -231,7 +243,7 @@ module Jekyll
       def snapshot(destination)
         direct, indirect = @external.observations(@key, @dependencies, @files)
         {
-          "destination" => destination,
+          "destination" => destination, "registered" => @external.initial(@key),
           "raw" => @raw, "indirect" => indirect, "resolutions" => @resolutions,
           "source" => @entry["mtime"], "includes" => direct,
           "upstream" => @external.coverage(direct.keys | indirect.keys | @files.keys),
@@ -329,7 +341,20 @@ module Jekyll
       end
     end
 
+    module StaticOutput
+      def write(dest)
+        super.tap { |written| @site.carve_written(self) if written && @site.incremental? && dest == @site.dest }
+      end
+    end
+
     module LayoutUse
+      def render_document
+        if site.carve_rendering?(document) && site.regenerator.carve_reporting?(document) && document.render_with_liquid?
+          site.carve_layout_report(document).liquid_data
+        end
+        super
+      end
+
       def place_in_layouts(content, payload, info)
         if site.carve_rendering?(document) && site.regenerator.carve_reporting?(document)
           @carve_report = site.carve_layout_report(document)
@@ -354,5 +379,6 @@ Jekyll::Hooks.register %i[pages documents], :post_write do |document|
   document.site.carve_written(document) if document.site.respond_to?(:carve_written)
 end
 
+Jekyll::StaticFile.prepend(Jekyll::Carve::StaticOutput)
 Jekyll::Tags::IncludeTag.prepend(Jekyll::Carve::CachedPartial)
 Jekyll::Inclusion.prepend(Jekyll::Carve::CachedInclusion) if defined?(Jekyll::Inclusion)

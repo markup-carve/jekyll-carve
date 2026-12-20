@@ -7,6 +7,8 @@ module Jekyll
     # without rolling back plugin changes or already written files.
     module RetryBuild
       def render
+        return super unless incremental?
+
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_files = {}
         @carve_layout_states = {}
@@ -41,8 +43,8 @@ module Jekyll
         @carve_graph ||= OutputGraph.new(self)
       end
 
-      def carve_liquid_data?
-        @carve_document.render_with_liquid?
+      def carve_registrations(key)
+        @carve_external.initial(key)
       end
 
       def carve_include_choice(name, path, states = nil)
@@ -86,13 +88,13 @@ module Jekyll
       end
 
       def carve_written(page)
-        return unless @carve_reports
+        return unless incremental? && @carve_reports
 
         # A permalink can pass to another source and later return. Only the
         # most recent writer may accept its snapshot at this path.
         @carve_writers ||= OutputWriters.new(regenerator.metadata)
         report = @carve_reports.delete(page)
-        @carve_writers.replace(page, report)
+        @carve_writers.replace(page, report, dest)
       end
 
       def carve_unwritten(report, key)
@@ -132,6 +134,7 @@ module Jekyll
       # same decision even after reconciliation advances the snapshots.
       def render_regenerated(document, payload)
         unless regenerator.disabled?
+          @carve_external.before_documents
           converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
           @carve_other_document = !converter
           return super unless converter
