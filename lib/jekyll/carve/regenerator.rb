@@ -566,7 +566,7 @@ module Jekyll
     # without rolling back plugin changes or already written files.
     module RetryBuild
       def render
-        @carve_external ||= {}
+        @carve_external ||= BuildDependencies.new
         @carve_selection = nil
         @carve_reports = {}.compare_by_identity
         super
@@ -590,17 +590,17 @@ module Jekyll
         path = path.to_path if path.respond_to?(:to_path)
         return unless path.is_a?(String)
 
-        if key == @carve_key
+        key = key.to_path if key.respond_to?(:to_path)
+        if @carve_keys&.include?(key)
           carve_layout_report(@carve_document).dependency(path)
         else
-          external = (@carve_external[key] ||= {})
-          external[path] = IncludeEdges.state(path) unless external.key?(path)
+          @carve_external.register(key, path, probe: !@carve_other_document)
         end
       end
 
       def carve_layout_report(page)
         @carve_reports ||= {}.compare_by_identity
-        @carve_reports[page] ||= LayoutReport.new(@carve_requested, self, @carve_external[@carve_key] ||= {})
+        @carve_reports[page] ||= LayoutReport.new(@carve_requested, self, @carve_external, @carve_key)
       end
 
       def carve_written(page)
@@ -615,7 +615,7 @@ module Jekyll
         regenerator.carve_pending.clear
         return super unless incremental?
 
-        @carve_external = {}
+        @carve_external = BuildDependencies.new
         destination = IncludeEdges.resolve(dest)
         @carve_failed ||= Set.new
         @carve_retry = @carve_incomplete || @carve_failed.include?(destination)
@@ -641,19 +641,23 @@ module Jekyll
             @carve_selection = LayoutSelection.new(self, layouts)
           end
           converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
+          @carve_other_document = !converter
           return super unless converter
 
           @carve_document = document
           @carve_key = converter.include_edges_key(document)
+          @carve_keys = [@carve_key, in_source_dir(document.relative_path)]
+          @carve_keys << in_source_dir(document.path) if document.is_a?(Page) && document.path
           requested = document.data["layout"]
           @carve_requested = String.new(requested.to_s) unless requested.nil?
           initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
-          @carve_effective = LayoutSelection.new(self, layouts, baseline: @carve_selection, request: @carve_requested)
+          @carve_effective = LayoutSelection.new(self, initial, baseline: @carve_selection, request: @carve_requested)
           @carve_initial = initial.equal?(layouts) ? @carve_effective : LayoutSelection.new(self, initial)
           regenerator.check_carve_output(document, @carve_key)
         end
         super
       ensure
+        @carve_other_document = @carve_keys = nil
         @carve_document = @carve_initial = @carve_requested = @carve_key = nil
       end
 

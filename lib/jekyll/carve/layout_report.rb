@@ -72,9 +72,44 @@ module Jekyll
       # Unknown plugin keys may hold objects that Marshal cannot persist.
       def self.key(value)
         return String.new(value) if value.is_a?(String)
-        return value if [Integer, Float, Symbol, TrueClass, FalseClass, Date, Time].include?(value.class)
+        return Date.jd(value.jd, value.start) if value.instance_of?(Date)
+        return Time.at(value.to_r) if value.instance_of?(Time)
+        return value if [Integer, Float, Symbol, TrueClass, FalseClass].include?(value.class)
 
         nil
+      end
+    end
+
+    # Registrations outside the active Carve render may be site hooks or
+    # transitively reachable edges. Defer unrelated pages' file probes.
+    class BuildDependencies
+      def initialize
+        @edges = {}
+        @known = {}
+      end
+
+      def register(source, target, probe:)
+        targets = (@edges[source] ||= {})
+        targets[target] = true
+        @known[target] = IncludeEdges.state(target) if probe && !@known.key?(target)
+      end
+
+      def reachable(root, direct)
+        states = direct.dup
+        pending = direct.keys << root
+        seen = Set.new
+        until pending.empty?
+          key = pending.pop
+          next unless seen.add?(key)
+
+          @edges[key]&.each_key do |path|
+            next if path == root || states.key?(path)
+
+            states[path] = @known.fetch(path) { @known[path] = IncludeEdges.state(path) }
+            pending << path
+          end
+        end
+        states
       end
     end
 
@@ -83,7 +118,8 @@ module Jekyll
     class LayoutReport
       attr_reader :rules, :files, :inputs, :initial, :requested
 
-      def initialize(requested, site, external)
+      def initialize(requested, site, external, key)
+        @key = key
         @external = external
         @requested = requested
         @rules = {}
@@ -109,7 +145,7 @@ module Jekyll
         return snapshots.delete(@output) if @incomplete
 
         snapshots[@output] = {
-          "source" => @entry["mtime"], "includes" => @external.merge(@dependencies),
+          "source" => @entry["mtime"], "includes" => @external.reachable(@key, @dependencies),
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }

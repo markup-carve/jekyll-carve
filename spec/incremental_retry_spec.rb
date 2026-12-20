@@ -255,6 +255,7 @@ RSpec.describe "Incremental output freshness" do
 
   %w[reader renderer copy].each do |mode|
     it "observes a layout supplied by a hook through #{mode}" do
+      skip "requires Page#renderer" if mode == "renderer" && !Jekyll::Page.method_defined?(:renderer)
       Jekyll::Hooks.register :pages, :pre_render do |page|
         next unless page.site.config["layout_mode_spec"] == mode
 
@@ -322,6 +323,7 @@ RSpec.describe "Incremental output freshness" do
   end
 
   it "follows distinct renderer and site layouts sharing the same name" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
     Jekyll::Hooks.register :pages, :pre_render do |page|
       next unless page.site.config["same_name_spec"]
 
@@ -378,6 +380,7 @@ RSpec.describe "Incremental output freshness" do
   end
 
   it "checks the renderer selection made by a site hook" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
     Jekyll::Hooks.register :site, :pre_render do |current, _|
       next unless current.config["preferred_spec"]
 
@@ -532,6 +535,7 @@ RSpec.describe "Incremental output freshness" do
   end
 
   it "ignores a remapped site name when the renderer holds the original layout" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
     Jekyll::Hooks.register :site, :pre_render do |current, _|
       next unless current.config["remap_spec"]
 
@@ -745,5 +749,36 @@ RSpec.describe "Incremental output freshness" do
     site("numeric_spec" => 1).process
     site("numeric_spec" => 1.0).process
     expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
+
+  it "tracks include_relative inside a custom collections directory" do
+    write("content/_notes/x.crv", "---\n---\n{% include_relative part.html %}")
+    write("content/_notes/part.html", "old")
+    site("collections_dir" => "content").process
+    write("content/_notes/part.html", "new")
+    site("collections_dir" => "content").process
+    expect(File.read(File.join(@out, "notes/x.html"))).to include("new")
+  end
+
+  it "keeps transitive plugin dependencies for each destination" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["graph_spec"]
+
+      partial = page.site.in_source_dir("_custom/partial")
+      data = page.site.in_source_dir("_custom/data")
+      page.site.regenerator.add_dependency(page.site.in_source_dir(page.relative_path), partial)
+      page.site.regenerator.add_dependency(partial, data)
+      page.content = File.read(data)
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_custom/partial", "partial")
+    write("_custom/data", "old")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "graph_spec" => true).process }
+    write("_custom/data", "new")
+    destinations.reverse_each do |dest|
+      site(dest, "graph_spec" => true).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
   end
 end
