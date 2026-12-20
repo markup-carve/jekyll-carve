@@ -133,6 +133,9 @@ module Jekyll
       KEPT = "carve_kept"
       LAYOUTS = "carve_layouts"
       LAYOUT_DIRS = "carve_layout_dirs"
+      LAYOUT_FILTERS = "carve_layout_filters"
+      # The site settings `EntryFilter` reads, without a site.
+      FilterSite = Struct.new(:source, :exclude, :include)
 
       module_function
 
@@ -226,12 +229,15 @@ module Jekyll
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
         dir_map = (entry[LAYOUT_DIRS] ||= {})
+        filters = (entry[LAYOUT_FILTERS] ||= {})
         site = reports.first[0][1].site
         dirs = layout_dirs(site)
+        filter = site.instance_variable_get(:@carve_layout_filter)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
           layouts[output] = layout_chain(page)
           dir_map[output] = dirs
+          filters[output] = filter
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           previous - owners[output]
@@ -243,14 +249,16 @@ module Jekyll
         dropped = dropped.uniq - protected
         return if dropped.empty?
 
-        requested = layouts.to_h { |output, names| [output, [names.select { |name| layout_key?(name) }, now(dir_map[output])]] }
+        requested = layouts.to_h do |output, names|
+          [output, [names.select { |name| layout_key?(name) }, now(dir_map[output]), filters[output]]]
+        end
         above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
         through = layout_links(requested, scans) - above
         dropped.each do |path|
           next if linked_through?(path, through, above)
 
           candidates = hops(path)
-          next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
+          next if requested.values.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
 
           watch.delete(path)
         end
@@ -271,21 +279,24 @@ module Jekyll
       # link their paths pass through and the file they reach, each at its
       # real location. `scans` caches each lookup for one reconcile.
       def layout_links(requested, scans)
-        requested.values.flat_map do |names, dirs|
+        requested.values.flat_map do |names, dirs, rules|
           Array(dirs).product(names).flat_map do |dir, name|
-            scans[[dir, name]] ||= layout_file_links(File.join(dir, name))
+            scans[[dir, name, rules]] ||= layout_file_links(dir, name, rules)
           end
         end.uniq
       end
 
       # The directory links on the way count even while no layout file
       # exists: re-pointing one can bring the layout in.
-      def layout_file_links(base)
+      def layout_file_links(dir, name, rules = nil)
+        base = File.join(dir, name)
         parent = File.dirname(base)
         stem = File.basename(base)
+        sub = File.dirname(name)
         on_the_way = links(parent).first
         on_the_way + Dir.children(parent)
                         .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
+                        .select { |child| layout_entry?(rules, sub == "." ? child : File.join(sub, child)) }
                         .flat_map do |child|
                           found, reached = links(File.join(parent, child))
                           found + [reached]
@@ -363,25 +374,65 @@ module Jekyll
 
       # A file Jekyll would read as a requested layout: under a layouts
       # directory, matching `**/*.*` and named as `LayoutReader#layout_name`
-      # does, as written or at any hop of its symlinks. A same-named file
-      # elsewhere is no layout. Exclusion is not checked: keeping a watch
-      # costs a rebuild at most, retiring a layout's leaves output stale.
-      def layout_file?(path, layouts, dirs)
-        layout_hop?(hops(path), layouts, dirs)
+      # does, as written or at any hop of its symlinks, and read by the
+      # layout reader (`layout_entry?`). A same-named file elsewhere is no
+      # layout.
+      def layout_file?(path, layouts, dirs, rules = nil)
+        layout_hop?(hops(path), layouts, dirs, rules)
       end
 
       # Without recorded directories (metadata from before they were kept),
       # any path named like a requested layout counts, as it did then.
-      def layout_hop?(candidates, layouts, dirs)
+      def layout_hop?(candidates, layouts, dirs, rules = nil)
         candidates.any? do |candidate|
           next false unless File.basename(candidate).b.match?(/\A[^.].*\./mn)
           next layouts.any? { |name| candidate.split(".")[0..-2].join(".").end_with?("/#{name}") } if dirs.nil?
 
           dirs.any? do |dir|
-            candidate.start_with?(dir) && layouts.include?(candidate.delete_prefix(dir).split(".")[0..-2].join("."))
+            relative = candidate.delete_prefix(dir)
+            candidate.start_with?(dir) && layouts.include?(relative.split(".")[0..-2].join(".")) &&
+              layout_entry?(rules, relative)
           end
         rescue ArgumentError, EncodingError
           false
+        end
+      end
+
+      # The settings a page's layout entries were filtered with, kept per
+      # output like its layout directories; nil (not read) keeps watches.
+      def layout_filter(site)
+        { "source" => site.source.dup, "exclude" => Array(site.exclude).map(&:dup), "include" => Array(site.include).map(&:dup) }
+      end
+
+      # Whether `LayoutReader` can read `relative` (to a layouts directory)
+      # under the recorded `rules`: no hidden directory (`Dir["**/*.*"]`),
+      # then `EntryFilter`'s name rules, relative to the layouts directory
+      # as the reader runs it. Rules that depend on the file system (a
+      # symlinked subdirectory, a safe-mode link out of the source) are
+      # left out: the layout can become readable, and only this watch would
+      # notice. No rules recorded, or an error, counts as read.
+      def layout_entry?(rules, relative)
+        return true if rules.nil?
+        return false if relative.split("/").any? { |part| part.start_with?(".") } || relative.end_with?(".")
+        return true if directory_rule?(rules, relative)
+
+        filter = Jekyll::EntryFilter.new(FilterSite.new(rules["source"], Array(rules["exclude"]), Array(rules["include"])))
+        included = filter.included?(relative)
+        return false if filter.excluded?(relative) && !included
+
+        included || !(filter.special?(relative) || filter.backup?(relative))
+      rescue StandardError
+        true
+      end
+
+      # An `exclude` or `include` pattern ending in `/` matches the entry (or
+      # its base name, for `include`) only while a directory of that name
+      # exists under the source, which can change.
+      def directory_rule?(rules, relative)
+        patterns = Array(rules["exclude"]) + Array(rules["include"])
+        [relative, File.basename(relative)].any? do |entry|
+          as_directory = "#{File.join(rules["source"], entry)}/"
+          patterns.any? { |pattern| pattern.is_a?(String) && File.join(rules["source"], pattern) == as_directory }
         end
       end
 
@@ -483,6 +534,15 @@ module Jekyll
     end
 
     # Routes Jekyll's recursive dependency check through DependencyWalk.
+    # The entry filter settings as the layout reader uses them: a later
+    # hook (`:post_read`, a generator) may still change `site.exclude`.
+    module LayoutReadSnapshot
+      def read
+        site.instance_variable_set(:@carve_layout_filter, IncludeEdges.layout_filter(site))
+        super
+      end
+    end
+
     module CycleSafeRegenerator
       # A Carve page about to render settles its edges here, once per key and
       # build, before any render hook or Liquid registers edges.
@@ -538,3 +598,4 @@ module Jekyll
 end
 
 Jekyll::Regenerator.prepend(Jekyll::Carve::CycleSafeRegenerator)
+Jekyll::LayoutReader.prepend(Jekyll::Carve::LayoutReadSnapshot)
