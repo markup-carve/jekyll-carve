@@ -132,6 +132,7 @@ module Jekyll
       OWNERS = "carve_owners"
       KEPT = "carve_kept"
       LAYOUTS = "carve_layouts"
+      LAYOUT_DIRS = "carve_layout_dirs"
 
       module_function
 
@@ -209,23 +210,28 @@ module Jekyll
       # source does not matter: retire each watch a page's previous render
       # reported that no page of the source reports any more. A page that
       # left the build keeps its list: its output may come back unrendered.
-      # A watch on a file a page's last render requested as a layout is never
+      # A watch on a layout file a page's last render requested is never
       # retired, as Jekyll cannot register a missing layout.
       def reconcile(regenerator)
+        scans = {}
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
-          retire(entry, reports) if entry
+          retire(entry, reports, scans) if entry
         end
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports)
+      def retire(entry, reports, scans = {})
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
+        dir_map = (entry[LAYOUT_DIRS] ||= {})
+        site = reports.first[0][1].site
+        dirs = layout_dirs(site)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
           layouts[output] = layout_chain(page)
+          dir_map[output] = dirs
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           previous - owners[output]
@@ -234,8 +240,97 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         protected = owners.values.flatten | kept
-        names = layouts.values.flatten.uniq
-        dropped.each { |path| watch.delete(path) unless protected.include?(path) || layout_file?(path, names) }
+        dropped = dropped.uniq - protected
+        return if dropped.empty?
+
+        requested = layouts.to_h { |output, names| [output, [names.select { |name| layout_key?(name) }, now(dir_map[output])]] }
+        above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
+        through = layout_links(requested, scans) - above
+        dropped.each do |path|
+          next if linked_through?(path, through, above)
+
+          candidates = hops(path)
+          next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
+
+          watch.delete(path)
+        end
+      end
+
+      # A name `LayoutReader` could produce: relative, no `.`/`..` segment.
+      def layout_key?(name)
+        !name.empty? && !name.include?("\0") && !name.start_with?("/") && name.split("/", -1).none? { |part| part.empty? || part.match?(/\A\.\.?\z/) }
+      end
+
+      # Recorded layout directories plus where they lead now, as a skipped
+      # output's link may have moved since; nil (never recorded) stays nil.
+      def now(dirs)
+        dirs&.flat_map { |dir| [dir, File.join(resolve(dir.chomp("/")), "")] }&.uniq
+      end
+
+      # What steers the requested layout files: every file or directory
+      # link their paths pass through and the file they reach, each at its
+      # real location. `scans` caches each lookup for one reconcile.
+      def layout_links(requested, scans)
+        requested.values.flat_map do |names, dirs|
+          Array(dirs).product(names).flat_map do |dir, name|
+            scans[[dir, name]] ||= layout_file_links(File.join(dir, name))
+          end
+        end.uniq
+      end
+
+      # The directory links on the way count even while no layout file
+      # exists: re-pointing one can bring the layout in.
+      def layout_file_links(base)
+        parent = File.dirname(base)
+        stem = File.basename(base)
+        on_the_way = links(parent).first
+        on_the_way + Dir.children(parent)
+                        .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
+                        .flat_map do |child|
+                          found, reached = links(File.join(parent, child))
+                          found + [reached]
+                        end
+      rescue SystemCallError, ArgumentError, EncodingError
+        on_the_way || []
+      end
+
+      # A dropped include steers a layout when the layout leads through it
+      # or both lead through one link; a plain file both merely reach is no
+      # tie, as Jekyll's own mtime check covers it, and neither are the links
+      # `above` the site source or theme root, which every path shares.
+      def linked_through?(path, through, above = [])
+        return false if through.empty?
+
+        found, = links(path)
+        _, parent = links(File.dirname(path))
+        through.include?(File.join(parent, File.basename(path))) || (found - above).intersect?(through)
+      end
+
+      # The symlinks (files and directories) `path` passes through, each at
+      # its real location, and the location it reaches, resolved component by
+      # component in file system order (`..` after a link is its target's).
+      def links(path)
+        found = []
+        parts = path.split("/")
+        current = "/"
+        until parts.empty?
+          part = parts.shift
+          next if part.empty? || part == "."
+          next current = File.dirname(current) if part == ".."
+
+          step = File.join(current, part)
+          if File.symlink?(step) && found.size < 40
+            found << step
+            target = File.readlink(step)
+            parts = target.split("/") + parts
+            current = "/" if target.start_with?("/")
+          else
+            current = step
+          end
+        end
+        [found, current]
+      rescue SystemCallError, ArgumentError, EncodingError
+        [[], path]
       end
 
       # The layout names a page requests, its own and each one's parent, down
@@ -250,13 +345,63 @@ module Jekyll
         names
       end
 
-      # Named like a requested layout, subdirectories included, as written or
-      # where its symlinks lead.
-      def layout_file?(path, layouts)
-        [path, resolve(path)].any? do |candidate|
-          stem = candidate.delete_suffix(File.extname(candidate))
-          layouts.any? { |name| stem.end_with?("/#{name}") }
+      # The directories Jekyll reads layouts from, as written and resolved.
+      # A theme's `_layouts` is named even while missing, so a layout created
+      # there later keeps its watch, unless it leads out of the theme root,
+      # which Jekyll refuses; and as `layouts_path` memoized it, which a
+      # long-lived site keeps reading after the link moved.
+      def layout_dirs(site)
+        dirs = [site.in_source_dir(site.config["layouts_dir"])]
+        if (theme = site.theme)
+          own = Jekyll.sanitized_path(theme.root, "_layouts")
+          dirs << own if resolve(own).start_with?(File.join(resolve(theme.root), ""))
+          dirs << theme.layouts_path if theme.respond_to?(:layouts_path)
         end
+        dirs.compact!
+        (dirs | dirs.map { |dir| resolve(dir) }).map { |dir| File.join(dir, "") }
+      end
+
+      # A file Jekyll would read as a requested layout: under a layouts
+      # directory, matching `**/*.*` and named as `LayoutReader#layout_name`
+      # does, as written or at any hop of its symlinks. A same-named file
+      # elsewhere is no layout. Exclusion is not checked: keeping a watch
+      # costs a rebuild at most, retiring a layout's leaves output stale.
+      def layout_file?(path, layouts, dirs)
+        layout_hop?(hops(path), layouts, dirs)
+      end
+
+      # Without recorded directories (metadata from before they were kept),
+      # any path named like a requested layout counts, as it did then.
+      def layout_hop?(candidates, layouts, dirs)
+        candidates.any? do |candidate|
+          next false unless File.basename(candidate).b.match?(/\A[^.].*\./mn)
+          next layouts.any? { |name| candidate.split(".")[0..-2].join(".").end_with?("/#{name}") } if dirs.nil?
+
+          dirs.any? do |dir|
+            candidate.start_with?(dir) && layouts.include?(candidate.delete_prefix(dir).split(".")[0..-2].join("."))
+          end
+        rescue ArgumentError, EncodingError
+          false
+        end
+      end
+
+      # `path`, each link target along its symlinks, and where it all leads.
+      def hops(path)
+        found = [path]
+        current = path
+        while found.size < 40 && File.symlink?(current)
+          link = File.readlink(current)
+          current = link.start_with?("/") ? link : File.join(File.dirname(current), link)
+          found << current
+        end
+        found | found.map { |hop| hop_form(hop) } | [resolve(path)]
+      rescue SystemCallError, ArgumentError, EncodingError
+        [path, resolve(path)]
+      end
+
+      # `path` with its parent resolved, the link itself kept.
+      def hop_form(path)
+        File.join(resolve(File.dirname(path)), File.basename(path))
       end
 
       # Where `path` leads through every symlink, dangling ones included, in
