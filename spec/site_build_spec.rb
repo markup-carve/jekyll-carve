@@ -986,6 +986,12 @@ RSpec.describe "Carve includes in a site build" do
     expect(Jekyll::Carve::IncludeEdges.layout_file?(link, ["bad"], dirs)).to be(false)
   end
 
+  it "matches a layout by name for an output whose layout directories were never recorded" do
+    path = File.join(@dir, "src", "_a", "default.crv")
+    expect(Jekyll::Carve::IncludeEdges.layout_hop?([path], ["default"], nil)).to be(true)
+    expect(Jekyll::Carve::IncludeEdges.layout_hop?([path], ["other"], nil)).to be(false)
+  end
+
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
     FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
     File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))

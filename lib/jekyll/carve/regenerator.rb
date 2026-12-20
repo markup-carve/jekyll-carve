@@ -242,7 +242,7 @@ module Jekyll
           next if protected.include?(path)
 
           candidates = hops(path)
-          next if layouts.any? { |output, names| names.any? && layout_hop?(candidates, names, dir_map[output] || dirs) }
+          next if layouts.any? { |output, names| names.any? && layout_hop?(candidates, names, dir_map[output]) }
 
           watch.delete(path)
         end
@@ -285,9 +285,12 @@ module Jekyll
         layout_hop?(hops(path), layouts, dirs)
       end
 
+      # Without recorded directories (metadata from before they were kept),
+      # any path named like a requested layout counts, as it did then.
       def layout_hop?(candidates, layouts, dirs)
         candidates.any? do |candidate|
           next false unless File.basename(candidate).b.match?(/\A[^.].*\./n)
+          next layouts.any? { |name| candidate.split(".")[0..-2].join(".").end_with?("/#{name}") } if dirs.nil?
 
           dirs.any? do |dir|
             candidate.start_with?(dir) && layouts.include?(candidate.delete_prefix(dir).split(".")[0..-2].join("."))
