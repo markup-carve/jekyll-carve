@@ -5,6 +5,10 @@ module Jekyll
     # Keep the filter for missing entries with the map that the reader
     # returned. Hash#replace otherwise leaves the old map's attributes intact.
     module ReaderMap
+      def dup
+        super.extend(ReaderMap)
+      end
+
       def replace(other)
         super.tap { @carve_layout_filter = other.instance_variable_get(:@carve_layout_filter) }
       end
@@ -19,6 +23,37 @@ module Jekyll
       end
     end
 
+    # Freeze reader choices before document hooks mutate the layout objects.
+    class LayoutSelection
+      Choice = Struct.new(:file, :parent)
+
+      def initialize(site, layouts)
+        @choices = layouts.transform_values do |layout|
+          next unless layout
+
+          file = layout.instance_variable_get(:@carve_read_state)
+          unless file
+            path = layout.path if layout.respond_to?(:path)
+            file = [path, path && site.carve_file_state(path)]
+          end
+          parent = layout.data["layout"] if layout.respond_to?(:data)
+          Choice.new(file, self.class.key(parent))
+        end
+      end
+
+      def inputs(names)
+        names.to_h { |name| [name, @choices[name]] }
+      end
+
+      # Unknown plugin keys may hold objects that Marshal cannot persist.
+      def self.key(value)
+        return String.new(value) if value.is_a?(String)
+        return value if [Integer, Float, Symbol, TrueClass, FalseClass, Date, Time].include?(value.class)
+
+        nil
+      end
+    end
+
     # A report belongs to one render. Record actual objects as Jekyll visits
     # them, so the renderer owns cycle detection and parent resolution.
     class LayoutReport
@@ -30,30 +65,26 @@ module Jekyll
         @files = {}
         @inputs = {}
         @initial = requested && requested != "none" ? site.carve_initial_inputs([requested]) : {}
-        @dependencies = Set.new
+        @dependencies = {}
       end
 
       def dependency(path)
-        @dependencies.add(path)
+        @dependencies[path] = IncludeEdges.state(path) unless @dependencies.key?(path) || @files.key?(path)
       end
 
-      def stage(entry, output, includes)
+      def stage(entry, output)
         @entry = entry
         @output = output
-        @includes = includes
-        @dependencies.each do |path|
-          next if @files.key?(path) || includes.key?(path)
-
-          @includes[path] = IncludeEdges.state(path)
-        end
       end
 
       def written(page)
         return unless @entry && @output == IncludeEdges.output_path(page)
 
         snapshots = (@entry[IncludeEdges::OUTPUTS] ||= {})
+        return snapshots.delete(@output) if @incomplete
+
         snapshots[@output] = {
-          "source" => @entry["mtime"], "includes" => @includes,
+          "source" => @entry["mtime"], "includes" => @dependencies,
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
@@ -63,10 +94,9 @@ module Jekyll
       def request(site, map, name, first: false)
         return if name.nil?
 
-        @name = first ? name.to_s : name
-        @name = String.new(@name) if @name.is_a?(String)
-        unless [String, Integer, Float, Symbol, TrueClass, FalseClass].any? { |type| @name.is_a?(type) }
-          @name = nil
+        @name = LayoutSelection.key(first ? name.to_s : name)
+        if @name.nil?
+          @incomplete = true
           return
         end
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
@@ -86,7 +116,7 @@ module Jekyll
           canonical = layout.instance_variable_get(:@carve_reader_name)
           if canonical
             selection = site.carve_layout_inputs([canonical])
-            @inputs.merge!(selection) if selection[canonical] == [path, seen]
+            @inputs.merge!(selection) if selection[canonical]&.file == [path, seen]
           end
         elsif layout.respond_to?(:path) && layout.path
           @files[layout.path] = IncludeEdges.state(layout.path)
@@ -137,7 +167,6 @@ module Jekyll
     end
   end
 end
-
 
 Jekyll::Hooks.register %i[pages documents], :post_write do |document|
   document.site.carve_written(document) if document.site.respond_to?(:carve_written)

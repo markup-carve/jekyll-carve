@@ -213,7 +213,8 @@ module Jekyll
 
         report = regenerator.carve_reports[[key, owner]]
         return unless report&.add?(target)
-        regenerator.carve_inputs(report)[target] = state(target)
+
+        owner.site.carve_layout_report(owner).dependency(target)
       end
 
       # After every page rendered, so the order of pages generated from one
@@ -227,12 +228,12 @@ module Jekyll
         scans = {}
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
-          retire(entry, reports, scans, regenerator) if entry
+          retire(entry, reports, scans) if entry
         end
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports, scans, regenerator)
+      def retire(entry, reports, scans)
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
@@ -244,7 +245,7 @@ module Jekyll
           output = output_path(page)
           report = site.carve_layout_report(page)
           layouts[output] = report.rules.keys.grep(String)
-          report.stage(entry, output, regenerator.carve_inputs(reported))
+          report.stage(entry, output)
           dir_map[output] = dirs
           filters[output] = { "by_name" => report.rules }
           previous = Array(owners[output])
@@ -570,20 +571,12 @@ module Jekyll
         super
       end
 
-      def carve_layout_inputs(names, selection = @carve_selection)
-        names.to_h do |name|
-          layout = selection[name]
-          state = layout&.instance_variable_get(:@carve_read_state)
-          if layout && !state
-            path = layout.path if layout.respond_to?(:path)
-            state = [path, path && carve_file_state(path)]
-          end
-          [name, state]
-        end
+      def carve_layout_inputs(names)
+        @carve_selection.inputs(names)
       end
 
       def carve_initial_inputs(names)
-        carve_layout_inputs(names, @carve_initial)
+        @carve_initial.inputs(names)
       end
 
       def carve_rendering?(page)
@@ -591,7 +584,10 @@ module Jekyll
       end
 
       def carve_dependency(key, path)
-        return unless @carve_key && key == @carve_key && path.is_a?(String)
+        return unless @carve_key && key == @carve_key
+
+        path = path.to_path if path.respond_to?(:to_path)
+        return unless path.is_a?(String)
 
         carve_layout_report(@carve_document).dependency(path)
       end
@@ -633,8 +629,8 @@ module Jekyll
           # Site hooks have finished. Document hooks may still replace
           # individual aliases, so preserve the original reader selection.
           unless @carve_selection
-            @carve_selection = layouts.dup
             @carve_files = {}
+            @carve_selection = LayoutSelection.new(self, layouts)
           end
           converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
           return super unless converter
@@ -644,7 +640,7 @@ module Jekyll
           requested = document.data["layout"]
           @carve_requested = String.new(requested.to_s) unless requested.nil?
           initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
-          @carve_initial = initial.equal?(layouts) ? @carve_selection : initial.dup
+          @carve_initial = initial.equal?(layouts) ? @carve_selection : LayoutSelection.new(self, initial)
           regenerator.check_carve_output(document, @carve_key)
         end
         super
@@ -719,13 +715,7 @@ module Jekyll
         snapshot["includes"].any? { |path, seen| !site.carve_file_state(path).eql?(seen) }
       end
 
-      def carve_inputs(report)
-        @carve_inputs ||= {}.compare_by_identity
-        @carve_inputs[report] ||= {}
-      end
-
       def clear_cache
-        @carve_inputs = nil
         @carve_forgotten = nil
         @carve_reports = nil
         super

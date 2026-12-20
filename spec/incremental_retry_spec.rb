@@ -591,4 +591,85 @@ RSpec.describe "Incremental output freshness" do
     site("subclass_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
   end
+
+  it "observes parent changes made by a site hook" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["parent_choice_spec"]
+
+      current.layouts["child"].data["layout"] = current.layouts.key?("preferred") ? "preferred" : "fallback"
+    end
+    write("_layouts/child.html", "{{ content }}")
+    write("_layouts/fallback.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: child\n---\nhello\n")
+    site("parent_choice_spec" => true).process
+    write("_layouts/preferred.html", "<article>{{ content }}</article>")
+    site("parent_choice_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
+
+  it "observes Pathname dependencies independently in both destinations" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["pathname_spec"]
+
+      path = Pathname.new(page.site.in_source_dir("_custom/data"))
+      page.site.regenerator.add_dependency(page.site.in_source_dir(page.relative_path), path)
+      page.content = path.read
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_custom/data", "old")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "pathname_spec" => true).process }
+    write("_custom/data", "new")
+    destinations.reverse_each do |dest|
+      site(dest, "pathname_spec" => true).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "retains the include state seen before a post-render swap" do
+    Jekyll::Hooks.register :pages, :post_render do |page|
+      next unless page.site.config["swap_spec"]
+
+      path = page.site.in_source_dir("_includes/header.html")
+      File.symlink(page.site.in_source_dir("_store/two.html"), "#{path}.new")
+      File.rename("#{path}.new", path)
+    end
+    layout_pair
+    link("_includes/header.html", "_store/one.html")
+    write("pg.crv", "---\n---\n{% include header.html %}\n")
+    site("swap_spec" => true).process
+    site.process
+    expect(File.read(File.join(@out, "pg.html"))).to include("two")
+  end
+
+  it "keeps replacement rules on a duplicated layout map" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["dup_spec"]
+
+      current.exclude << "default.crv"
+      current.layouts = current.layouts.dup.replace(Jekyll::LayoutReader.new(current).read)
+    end
+    write("_layouts/default.crv", "<main>{{ content }}</main>")
+    drop_include("dup_spec" => true)
+    output = File.join(@out, "notes/pg.html")
+    File.utime(1, 1, output)
+    link("_includes/x.crv", "_store/missing.crv")
+    site("dup_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
+
+  it "recognizes a previously missing date-keyed parent" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["date_spec"]
+
+      current.layouts["child"].data["layout"] = Date.new(2024, 1, 2)
+      current.layouts[Date.new(2024, 1, 2)] = current.layouts["outer"] if current.config["supply_spec"]
+    end
+    write("_layouts/child.html", "{{ content }}")
+    write("_layouts/outer.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: child\n---\nhello\n")
+    site("date_spec" => true).process
+    site("date_spec" => true, "supply_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
 end
