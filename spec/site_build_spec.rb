@@ -900,6 +900,17 @@ RSpec.describe "Carve includes in a site build" do
     expect(File.mtime(page)).to eq(aged)
   end
 
+  it "counts a theme layouts directory that does not exist yet as a layout directory" do
+    theme = File.join(@dir, "theme")
+    FileUtils.mkdir_p(theme)
+    site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
+    allow(site).to receive(:theme).and_return(instance_double(Jekyll::Theme, root: theme, layouts_path: nil))
+    dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
+    layout = File.join(theme, "_layouts", "default.crv")
+    expect(Jekyll::Carve::IncludeEdges.layout_file?(layout, ["default"], dirs)).to be(true)
+    expect(Jekyll::Carve::IncludeEdges.layout_file?(File.join(theme, "default.crv"), ["default"], dirs)).to be(false)
+  end
+
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
     FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
     File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))

@@ -252,8 +252,11 @@ module Jekyll
       end
 
       # The directories Jekyll reads layouts from, as written and resolved.
+      # The theme's is named even while missing (`layouts_path` is nil then),
+      # so a layout created there later still finds its watch.
       def layout_dirs(site)
-        dirs = [site.in_source_dir(site.config["layouts_dir"]), site.theme&.layouts_path].compact
+        theme = site.theme && Jekyll.sanitized_path(site.theme.root, "_layouts")
+        dirs = [site.in_source_dir(site.config["layouts_dir"]), theme].compact
         (dirs | dirs.map { |dir| resolve(dir) }).map { |dir| File.join(dir, "") }
       end
 
