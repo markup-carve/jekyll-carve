@@ -210,6 +210,22 @@ RSpec.describe "Carve includes in a site build" do
     expect([x, y, z].map { |path| site.regenerator.modified?(path) }).to eq([true, true, true])
   end
 
+  it "leaves later changed dependencies pending once one answered modified, as Jekyll does" do
+    %w[pg.crv f1.crv f2.crv].each { |name| write(name, "#{name}\n") }
+    site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"),
+                                                 "destination" => File.join(@dir, "out"),
+                                                 "quiet" => true, "incremental" => true))
+    page, first, second = %w[pg.crv f1.crv f2.crv].map { |name| File.join(@dir, "src", name) }
+    metadata = site.regenerator.metadata
+    metadata[page] = { "mtime" => File.mtime(page), "deps" => [first, second] }
+    [first, second].each { |path| metadata[path] = { "mtime" => File.mtime(path), "deps" => [] } }
+    old = metadata[second]["mtime"]
+    touch_later("f1.crv")
+    touch_later("f2.crv")
+    expect(site.regenerator.modified?(page)).to be(true)
+    expect(metadata[second]["mtime"]).to eq(old)
+  end
+
   it "still refuses an include that escapes the root" do
     File.write(File.join(@dir, "outside.crv"), "UNCONTAINED BODY\n")
     write("escape.crv", "---\nrender_with_liquid: false\n---\n\n{{ ../outside.crv }}\n")

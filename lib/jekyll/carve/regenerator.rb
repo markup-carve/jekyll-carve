@@ -45,7 +45,11 @@ module Jekyll
         return finish(frames) if dep.nil?
 
         frames.last[1] += 1
-        if !@index.key?(dep) && !cache.key?(dep)
+        if cache[dep] && !@on_stack[dep]
+          # Like Jekyll, stop at the first modified dependency: the rest stay
+          # unvisited, so their changes are still pending if this build fails.
+          frames.last[1] = @deps[node].size
+        elsif !@index.key?(dep) && !cache.key?(dep)
           enter(dep)
           frames << [dep, 0]
         elsif @on_stack[dep]
