@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "layout_report"
+
 module Jekyll
   module Carve
     # Decides `Jekyll::Regenerator#modified?` for a path without recursion.
@@ -240,17 +242,19 @@ module Jekyll
         dirs = layout_dirs(site)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
-          inputs, rules, files = site.carve_layout_report(page)
-          layouts[output] = rules.keys
+          report = site.carve_layout_report(page)
+          layouts[output] = report.rules.keys
           if !page.is_a?(Document) || page.write?
             snapshots = (entry[OUTPUTS] ||= {})
             snapshots[output] = {
               "includes" => regenerator.carve_inputs(reported),
-              "layouts" => inputs, "layout_files" => files
+              "source" => entry["mtime"],
+              "layouts" => report.inputs,
+              "layout_files" => report.files
             }
           end
           dir_map[output] = dirs
-          filters[output] = { "by_name" => rules }
+          filters[output] = { "by_name" => report.rules }
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           previous - owners[output]
@@ -550,6 +554,8 @@ module Jekyll
 
         filter = IncludeEdges.layout_filter(site)
         super.tap do |layouts|
+          layouts.extend(ReaderMap)
+          layouts.instance_variable_set(:@carve_layout_filter, filter)
           site.instance_variable_set(:@carve_layout_filter, filter)
           layouts.each do |name, layout|
             next if layout.instance_variable_defined?(:@carve_read_state)
@@ -579,35 +585,7 @@ module Jekyll
       end
 
       def carve_layout_report(page)
-        @carve_reports.fetch(page) { [{}, {}, {}] }
-      end
-
-      # The renderer may supply its own first layout. Parent lookups use
-      # the site map. Keep both the reader selection and the files actually
-      # used by hooks, which may have read or copied layouts independently.
-      def record_carve_layouts(page, initial)
-        return unless @carve_selection
-
-        name = page.data["layout"].to_s
-        layout = initial[name]
-        rules = {}
-        files = {}
-        names = []
-        until rules.key?(name)
-          rules[name] = layout&.instance_variable_get(:@carve_layout_filter) || @carve_layout_filter
-          break unless layout
-
-          canonical = layout.instance_variable_get(:@carve_reader_name)
-          names << canonical if canonical.is_a?(String)
-          path, seen = layout.instance_variable_get(:@carve_read_state)
-          files[path] = seen if path
-          parent = layout.data["layout"]
-          break if parent.nil?
-
-          name = parent.to_s
-          layout = layouts[parent]
-        end
-        @carve_reports[page] = [carve_layout_inputs(rules.keys | names), rules, files]
+        @carve_reports[page] ||= LayoutReport.new
       end
 
       def carve_file_state(path)
@@ -643,15 +621,6 @@ module Jekyll
       end
     end
 
-    # A subsequent page may reassign the same layout name. Record the
-    # chain when Jekyll is about to use it, before post-render hooks.
-    module LayoutUse
-      def place_in_layouts(content, payload, info)
-        site.record_carve_layouts(document, layouts) if site.incremental?
-        super
-      end
-    end
-
     module CycleSafeRegenerator
       # A Carve page about to render settles its edges here, once per key and
       # build, before any render hook or Liquid registers edges.
@@ -676,6 +645,12 @@ module Jekyll
         super.tap { metadata[path][IncludeEdges::OUTPUTS] = outputs if outputs }
       end
 
+      def carve_reporting?(document)
+        Array(site.converters).grep(Jekyll::Carve::Converter).any? do |converter|
+          carve_reports.key?([converter.include_edges_key(document), document])
+        end
+      end
+
       def check_carve_output(document)
         return if document.is_a?(Document) && !document.write?
         return if document.data["regenerate"] || (document.is_a?(Page) && document.asset_file?)
@@ -688,7 +663,7 @@ module Jekyll
 
           path = IncludeEdges.output_path(document)
           snapshot = outputs[path]
-          changed = snapshot ? output_changed?(snapshot) : entry[IncludeEdges::OWNERS]&.key?(path)
+          changed = snapshot ? output_changed?(snapshot, entry) : entry[IncludeEdges::OWNERS]&.key?(path)
           carve_pending[document] = true if changed
         end
       end
@@ -697,7 +672,9 @@ module Jekyll
         @carve_pending ||= {}.compare_by_identity
       end
 
-      def output_changed?(snapshot)
+      def output_changed?(snapshot, entry)
+        return true unless snapshot["source"].eql?(entry["mtime"])
+
         # A render hook may have supplied the layout. Check those names
         # against today's reader before the hook has had a chance to run.
         layouts = snapshot["layouts"]

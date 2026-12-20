@@ -294,4 +294,61 @@ RSpec.describe "Incremental output freshness" do
     site.process
     expect(File.mtime(output)).to eq(Time.at(1))
   end
+
+  it "invalidates each destination when the page itself changes" do
+    write("pg.crv", "---\n---\nold\n")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest).process }
+    write("pg.crv", "---\n---\nnew\n")
+    File.utime(10, 10, File.join(@source, "pg.crv"))
+    destinations.reverse_each do |dest|
+      site(dest).process
+      expect(File.read(File.join(dest, "pg.html"))).to include("new")
+    end
+  end
+
+  it "tracks a layout constructed directly in a page hook" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["direct_spec"]
+
+      page.site.layouts["base"] = Jekyll::Layout.new(page.site, page.site.in_source_dir("_layouts"), "alpha.html")
+    end
+    layout_pair
+    write("pg.crv", "---\nlayout: base\n---\nhello\n")
+    site("direct_spec" => true).process
+    link("_layouts/alpha.html", "_store/two.html")
+    site("direct_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<two>")
+  end
+
+  it "follows distinct renderer and site layouts sharing the same name" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["same_name_spec"]
+
+      page.renderer.layouts = { "base" => page.site.layouts["inner"] }
+    end
+    write("_layouts/inner.html", "---\nlayout: base\n---\n{{ content }}")
+    write("_layouts/base.html", "---\nlayout: outer\n---\n{{ content }}")
+    write("pg.crv", "---\nlayout: base\n---\nhello\n")
+    site("same_name_spec" => true).process
+    write("_layouts/outer.html", "<main>{{ content }}</main>")
+    site("same_name_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "ignores discarded unrestricted reader passes" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["discard_spec"]
+
+      current.config["exclude"] = current.exclude - ["default.crv"]
+      Jekyll::LayoutReader.new(current).read
+    end
+    write("_layouts/default.crv", "<main>{{ content }}</main>")
+    drop_include("discard_spec" => true, "exclude" => ["default.crv"])
+    output = File.join(@out, "notes/pg.html")
+    File.utime(1, 1, output)
+    link("_includes/x.crv", "_store/missing.crv")
+    site("discard_spec" => true, "exclude" => ["default.crv"]).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
 end
