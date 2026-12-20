@@ -2,7 +2,7 @@
 
 module Jekyll
   module Carve
-    # Makes `Jekyll::Regenerator`'s dependency walk safe on a cycle.
+    # Decides `Jekyll::Regenerator#modified?` for a path without recursion.
     #
     # Jekyll walks `deps` recursively with no visited set, so any cycle in the
     # incremental metadata raises SystemStackError. Carve includes can form one
@@ -11,31 +11,98 @@ module Jekyll
     # `.jekyll-metadata`, so edges cannot simply be refused at registration:
     # refusing `b -> a` would also leave `b` stale when `a` changes.
     #
-    # A path already on the walk counts as unmodified for the edge that leads
-    # back to it; the frame that owns it decides. Any frame whose `false` rested
-    # on such an edge drops that cached answer, so a later lookup walks it again
-    # once the cycle's root is settled. A `true` is always final.
+    # The walk groups the reachable graph into strongly connected components
+    # (iterative Tarjan), so a cycle is one unit: modified when any member's own
+    # file changed or any dependency outside it is modified. Results match
+    # Jekyll's on acyclic graphs, including which changed files are re-added.
+    class DependencyWalk
+      def initialize(regenerator)
+        @regenerator = regenerator
+        @index = {}
+        @low = {}
+        @stack = []
+        @on_stack = {}
+        @own_change = {}
+        @deps = {}
+      end
+
+      def modified?(root)
+        enter(root)
+        frames = [[root, 0]]
+        frames = step(frames) until frames.empty?
+        @regenerator.cache[root]
+      end
+
+      private
+
+      def cache
+        @regenerator.cache
+      end
+
+      def step(frames)
+        node, position = frames.last
+        dep = @deps[node][position]
+        return finish(frames) if dep.nil?
+
+        frames.last[1] += 1
+        if !@index.key?(dep) && !cache.key?(dep)
+          enter(dep)
+          frames << [dep, 0]
+        elsif @on_stack[dep]
+          @low[node] = [@low[node], @index[dep]].min
+        end
+        frames
+      end
+
+      def finish(frames)
+        node, = frames.pop
+        parent, = frames.last
+        @low[parent] = [@low[parent], @low[node]].min if parent
+        settle(node) if @low[node] == @index[node]
+        frames
+      end
+
+      def enter(node)
+        @index[node] = @low[node] = @index.size
+        @stack << node
+        @on_stack[node] = true
+        entry = @regenerator.metadata[node]
+        @deps[node] = entry ? entry["deps"].dup : []
+        @own_change[node] = entry.nil? || !(File.exist?(node) && entry["mtime"].eql?(File.mtime(node)))
+      end
+
+      # Pop the component rooted at `node` and give every member one answer.
+      def settle(node)
+        members = Set.new
+        loop do
+          member = @stack.pop
+          @on_stack.delete(member)
+          members << member
+          break if member == node
+        end
+        modified = members.any? { |member| @own_change[member] || outside_modified?(member, members) }
+        members.each { |member| record(member, modified, members) }
+      end
+
+      def outside_modified?(member, members)
+        @deps[member].any? { |dep| !members.include?(dep) && cache[dep] }
+      end
+
+      # Jekyll re-adds a changed file only when no dependency already answered
+      # true; inside a cycle, the other members do not count, or a changed
+      # member would never be re-added and would rebuild on every build.
+      def record(member, modified, members)
+        @regenerator.add(member) if @own_change[member] && !outside_modified?(member, members)
+        cache[member] = modified
+      end
+    end
+
+    # Routes Jekyll's recursive dependency check through DependencyWalk.
     module CycleSafeRegenerator
       private
 
       def existing_file_modified?(path)
-        walk = (@carve_walk ||= {})
-        if walk.key?(path)
-          @carve_low = [@carve_low, walk[path]].min
-          return false
-        end
-
-        depth = walk[path] = walk.size
-        outer_low = @carve_low
-        @carve_low = Float::INFINITY
-        begin
-          modified = super
-          cache.delete(path) if !modified && @carve_low < depth
-          modified
-        ensure
-          walk.delete(path)
-          @carve_low = [outer_low || Float::INFINITY, @carve_low].min
-        end
+        DependencyWalk.new(self).modified?(path)
       end
     end
   end
