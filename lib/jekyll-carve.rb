@@ -133,9 +133,9 @@ module Jekyll
 
       # Drop the include edges the page's last Carve render registered.
       #
-      # Runs before the page renders, so this render registers what it reads
-      # now and an include it stopped reading, or that was deleted, no longer
-      # marks the page modified on every later incremental build.
+      # Called once Jekyll decided the page renders, so this render registers
+      # what it reads now and an include it stopped reading, or that was
+      # deleted, no longer marks the page modified on every later build.
       def forget_include_edges(document)
         regenerator = document.site&.regenerator
         return unless matches(document.extname) && regenerator.respond_to?(:metadata)
@@ -556,17 +556,22 @@ module Jekyll
 
       # Whether a target lies inside the root once symlinks are resolved, for
       # the deepest existing ancestor when the target itself is absent.
-      def contained?(target, root)
-        real_root = File.realpath(root)
+      # A dangling symlink is followed to where it points.
+      def contained?(target, root, depth = 0)
+        return false if depth > 40
+
         path = Pathname.new(target)
         rest = []
-        until path.symlink? || path.exist? || path.root?
+        until path.exist? || path.root?
+          if path.symlink?
+            pointed = File.expand_path(File.readlink(path), path.dirname.to_s)
+            return contained?(File.join(pointed, *rest), root, depth + 1)
+          end
           rest.unshift(path.basename.to_s)
           path = path.dirname
         end
-        real = File.join(path.realpath.to_s, *rest)
-        real.start_with?(File.join(real_root, ""))
-      rescue SystemCallError
+        File.join(path.realpath.to_s, *rest).start_with?(File.join(File.realpath(root), ""))
+      rescue SystemCallError, ArgumentError
         false
       end
 
@@ -758,13 +763,6 @@ end
 
 Jekyll::Hooks.register %i[pages documents], :pre_render do |document|
   Jekyll::Carve::Rendering.with(document)
-end
-
-# Ahead of every other render hook, so edges they register are not dropped.
-Jekyll::Hooks.register %i[pages documents], :pre_render, priority: 1_000_000 do |document|
-  Array(document.site&.converters).each do |converter|
-    converter.forget_include_edges(document) if converter.is_a?(Jekyll::Carve::Converter)
-  end
 end
 
 Jekyll::Hooks.register %i[pages documents], :post_render do |_document|

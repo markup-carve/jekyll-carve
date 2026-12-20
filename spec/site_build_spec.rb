@@ -426,6 +426,41 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("dang.html")).to be(true)
   end
 
+  it "keeps a posts hook dependency when the post and its include change together" do
+    write("_data/info.yml", "name: one\n")
+    data_file = File.join(@dir, "src", "_data", "info.yml")
+    hook = proc { |document| document.site.regenerator.add_dependency(document.path, data_file) }
+    Jekyll::Hooks.register :posts, :pre_render, &hook
+    begin
+      build({}, incremental: true)
+      write("_posts/2026-01-01-post.crv", "---\nrender_with_liquid: false\n---\n\nedited\n\n{{ ../_includes/frag.crv }}\n")
+      write("_includes/frag.crv", "fragment edited\n")
+      touch_later("_posts/2026-01-01-post.crv")
+      touch_later("_includes/frag.crv")
+      build({}, incremental: true)
+      age_output("2026/01/01/post.html")
+      write("_data/info.yml", "name: two\n")
+      touch_later("_data/info.yml")
+      build({}, incremental: true)
+      expect(output_aged?("2026/01/01/post.html")).to be(false)
+    ensure
+      Jekyll::Hooks.instance_variable_get(:@registry)[:posts][:pre_render].delete(hook)
+    end
+  end
+
+  it "watches a dangling symlink whose target stays inside the root" do
+    write("_store/real.crv", "real body\n")
+    File.symlink(File.join(@dir, "src", "_store", "real.crv"), File.join(@dir, "src", "_includes", "alias.crv"))
+    write("aliased.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/alias.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_store", "real.crv"))
+    build({}, incremental: true)
+    expect(output("aliased.html")).to include("{{ _includes/alias.crv }}")
+    write("_store/real.crv", "real again\n")
+    build({}, incremental: true)
+    expect(output("aliased.html")).to include("real again")
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)

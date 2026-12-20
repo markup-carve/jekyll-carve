@@ -121,8 +121,7 @@ module Jekyll
       # A page whose own file changed is re-added as Jekyll does for an own
       # change (all edges reset, Liquid registers its own again during this
       # render). Jekyll skips that when a dependency answered modified first,
-      # and the page would then rebuild once more on the next build. This runs
-      # in the first `pre_render` hook, before any other hook registers edges.
+      # and the page would then rebuild once more on the next build.
       #
       # An entry without the ownership mark (persisted by an older release)
       # keeps its edges as `carve_legacy`: one this render registers again is
@@ -207,7 +206,31 @@ module Jekyll
 
     # Routes Jekyll's recursive dependency check through DependencyWalk.
     module CycleSafeRegenerator
+      # A Carve page about to render drops its Carve edges here, once per
+      # build: this is before any render hook or Liquid registers edges, so
+      # theirs are never touched.
+      def regenerate?(document)
+        result = super
+        forget_carve_edges(document) if result && !disabled? && (document.is_a?(Page) || document.is_a?(Document))
+        result
+      end
+
+      def clear_cache
+        super
+        @carve_forgotten = nil
+      end
+
       private
+
+      def forget_carve_edges(document)
+        forgotten = (@carve_forgotten ||= {}.compare_by_identity)
+        return if forgotten.key?(document)
+
+        forgotten[document] = true
+        Array(site.converters).each do |converter|
+          converter.forget_include_edges(document) if converter.is_a?(Jekyll::Carve::Converter)
+        end
+      end
 
       def existing_file_modified?(path)
         entry = metadata[path]
