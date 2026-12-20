@@ -245,12 +245,12 @@ module Jekyll
 
         requested = layouts.to_h { |output, names| [output, [names.select { |name| layout_key?(name) }, now(dir_map[output])]] }
         above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
-        through = layout_links(requested, scans) - above
+        through = layout_links(requested, scans, site) - above
         dropped.each do |path|
           next if linked_through?(path, through, above)
 
           candidates = hops(path)
-          next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
+          next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs, site) }
 
           watch.delete(path)
         end
@@ -270,22 +270,28 @@ module Jekyll
       # What steers the requested layout files: every file or directory
       # link their paths pass through and the file they reach, each at its
       # real location. `scans` caches each lookup for one reconcile.
-      def layout_links(requested, scans)
+      def layout_links(requested, scans, site = nil)
         requested.values.flat_map do |names, dirs|
           Array(dirs).product(names).flat_map do |dir, name|
-            scans[[dir, name]] ||= layout_file_links(File.join(dir, name))
+            scans[[dir, name]] ||= layout_file_links(dir, name, site)
           end
         end.uniq
       end
 
       # The directory links on the way count even while no layout file
-      # exists: re-pointing one can bring the layout in.
-      def layout_file_links(base)
+      # exists: re-pointing one can bring the layout in. Below a directory
+      # the layout reader never enters, only the links up to `dir` count.
+      def layout_file_links(dir, name, site = nil)
+        base = File.join(dir, name)
         parent = File.dirname(base)
         stem = File.basename(base)
+        sub = File.dirname(name)
+        return links(dir.chomp("/")).first unless sub == "." || globbed?(dir, File.join(sub, "x"))
+
         on_the_way = links(parent).first
         on_the_way + Dir.children(parent)
                         .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
+                        .select { |child| layout_entry?(site, dir, sub == "." ? child : File.join(sub, child)) }
                         .flat_map do |child|
                           found, reached = links(File.join(parent, child))
                           found + [reached]
@@ -363,26 +369,58 @@ module Jekyll
 
       # A file Jekyll would read as a requested layout: under a layouts
       # directory, matching `**/*.*` and named as `LayoutReader#layout_name`
-      # does, as written or at any hop of its symlinks. A same-named file
-      # elsewhere is no layout. Exclusion is not checked: keeping a watch
-      # costs a rebuild at most, retiring a layout's leaves output stale.
-      def layout_file?(path, layouts, dirs)
-        layout_hop?(hops(path), layouts, dirs)
+      # does, as written or at any hop of its symlinks, and read by the
+      # layout reader (`layout_entry?`). A same-named file elsewhere is no
+      # layout.
+      def layout_file?(path, layouts, dirs, site = nil)
+        layout_hop?(hops(path), layouts, dirs, site)
       end
 
       # Without recorded directories (metadata from before they were kept),
       # any path named like a requested layout counts, as it did then.
-      def layout_hop?(candidates, layouts, dirs)
+      def layout_hop?(candidates, layouts, dirs, site = nil)
         candidates.any? do |candidate|
           next false unless File.basename(candidate).b.match?(/\A[^.].*\./mn)
           next layouts.any? { |name| candidate.split(".")[0..-2].join(".").end_with?("/#{name}") } if dirs.nil?
 
           dirs.any? do |dir|
-            candidate.start_with?(dir) && layouts.include?(candidate.delete_prefix(dir).split(".")[0..-2].join("."))
+            relative = candidate.delete_prefix(dir)
+            candidate.start_with?(dir) && layouts.include?(relative.split(".")[0..-2].join(".")) &&
+              layout_entry?(site, dir, relative)
           end
         rescue ArgumentError, EncodingError
           false
         end
+      end
+
+      # Whether `LayoutReader` reads `relative` under `dir`: `Dir["**/*.*"]`
+      # run there, then `EntryFilter` as the reader runs it, relative to
+      # `dir`. The filter's safe-mode symlink test resolves against the
+      # working directory the reader chdirs into, so it is made here on the
+      # absolute path. An error counts as read: a kept watch costs a rebuild.
+      def layout_entry?(site, dir, relative)
+        return true if site.nil?
+        return false unless globbed?(dir, relative) && !relative.end_with?(".")
+
+        filter = Jekyll::EntryFilter.new(site)
+        included = filter.included?(relative)
+        return false if filter.excluded?(relative) && !included
+
+        path = File.join(dir, relative)
+        return false if site.safe && File.symlink?(path) && !File.realpath(path).start_with?(site.in_source_dir)
+
+        included || !(filter.special?(relative) || filter.backup?(relative))
+      rescue StandardError
+        true
+      end
+
+      # `Dir["**/*.*"]` enters no hidden or symlinked directory.
+      def globbed?(dir, relative)
+        parts = relative.split("/")
+        parts.none? { |part| part.start_with?(".") } &&
+          (1...parts.size).none? { |count| File.symlink?(File.join(dir, *parts[0, count])) }
+      rescue StandardError
+        true
       end
 
       # `path`, each link target along its symlinks, and where it all leads.

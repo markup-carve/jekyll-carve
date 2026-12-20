@@ -1495,4 +1495,97 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("escape.html")).to include("{{ ../outside.crv }}")
     expect(output("escape.html")).not_to include("UNCONTAINED BODY")
   end
+
+  def drop_and_age_in(include_name, layout, extra)
+    write("_includes/frag.crv", "frag\n\n{{ #{include_name} }}\n")
+    write("_notes/pg.crv", "---\nlayout: #{layout}\nrender_with_liquid: false\n---\n\n{{ ../_includes/frag.crv }}\n")
+    build({}, incremental: true, extra: extra)
+    write("_includes/frag.crv", "frag alone\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true, extra: extra)
+    page = File.join(@dir, "out", "notes", "pg.html")
+    aged = File.mtime(page) - 60
+    File.utime(aged, aged, page)
+    aged
+  end
+
+  def src_link(relative, target)
+    path = File.join(@dir, "src", relative)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.symlink(target, path)
+  end
+
+  it "retires a dropped include watch through a layout file the site excludes" do
+    write("_layouts/default.html", "<main>{{ content }}</main>\n")
+    write("_store/one.crv", "one body\n")
+    write("_store/two.crv", "two body\n")
+    src_link("_layouts/default.crv", File.join(@dir, "src", "_store", "one.crv"))
+    src_link("_includes/excl.crv", File.join(@dir, "src", "_layouts", "default.crv"))
+    extra = { "exclude" => ["default.crv"] }
+    aged = drop_and_age_in("excl.crv", "default", extra)
+    relink("_layouts/default.crv", File.join(@dir, "src", "_store", "two.crv"))
+    build({}, incremental: true, extra: extra)
+    expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
+  end
+
+  it "retires a dropped include watch through a symlinked subdirectory of the layouts directory" do
+    write("_layouts/default.html", "<main>{{ content }}</main>\n")
+    write("_x/one.crv", "one body\n")
+    write("_x/two.crv", "two body\n")
+    src_link("_layouts/parts", File.join(@dir, "src", "_store"))
+    src_link("_store/default.crv", File.join(@dir, "src", "_x", "one.crv"))
+    src_link("_includes/x.crv", File.join(@dir, "src", "_layouts", "parts", "default.crv"))
+    aged = drop_and_age_in("x.crv", "parts/default", {})
+    relink("_store/default.crv", File.join(@dir, "src", "_x", "two.crv"))
+    build({}, incremental: true)
+    expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
+  end
+
+  it "retires a dropped include watch through a hidden subdirectory of the layouts directory" do
+    write("_layouts/default.html", "<main>{{ content }}</main>\n")
+    write("_x/one.crv", "one body\n")
+    write("_x/two.crv", "two body\n")
+    src_link("_layouts/.hid/default.crv", File.join(@dir, "src", "_x", "one.crv"))
+    src_link("_includes/x.crv", File.join(@dir, "src", "_layouts", ".hid", "default.crv"))
+    aged = drop_and_age_in("x.crv", ".hid/default", {})
+    relink("_layouts/.hid/default.crv", File.join(@dir, "src", "_x", "two.crv"))
+    build({}, incremental: true)
+    expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
+  end
+
+  it "keeps a dropped include watch through a layout symlink safe mode still reads" do
+    write("_store/one.crv", "<main>{{ content }}</main>\n")
+    write("_store/two.crv", "<main class=\"back\">{{ content }}</main>\n")
+    src_link("_layouts/default.crv", File.join(@dir, "src", "_store", "one.crv"))
+    src_link("_includes/lay.crv", File.join(@dir, "src", "_layouts", "default.crv"))
+    extra = { "safe" => true }
+    drop_and_age_in("lay.crv", "default", extra)
+    same = File.mtime(File.join(@dir, "src", "_store", "one.crv"))
+    File.utime(same, same, File.join(@dir, "src", "_store", "two.crv"))
+    relink("_layouts/default.crv", File.join(@dir, "src", "_store", "two.crv"))
+    build({}, incremental: true, extra: extra)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
+  end
+
+  it "retires a dropped include watch through a layout symlink safe mode refuses" do
+    write("_layouts/default.html", "<main>{{ content }}</main>\n")
+    File.write(File.join(@dir, "one.crv"), "one body\n")
+    File.write(File.join(@dir, "two.crv"), "two body\n")
+    src_link("_layouts/default.crv", File.join(@dir, "one.crv"))
+    src_link("_includes/out.crv", File.join(@dir, "src", "_layouts", "default.crv"))
+    extra = { "safe" => true }
+    aged = drop_and_age_in("out.crv", "default", extra)
+    relink("_layouts/default.crv", File.join(@dir, "two.crv"))
+    build({}, incremental: true, extra: extra)
+    expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
+  end
+
+  it "counts a layout hop as read when Jekyll's entry filter raises" do
+    write("_layouts/default.crv", "<main>{{ content }}</main>\n")
+    site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
+    dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
+    allow_any_instance_of(Jekyll::EntryFilter).to receive(:excluded?).and_raise(Errno::EACCES)
+    layout = File.join(@dir, "src", "_layouts", "default.crv")
+    expect(Jekyll::Carve::IncludeEdges.layout_file?(layout, ["default"], dirs, site)).to be(true)
+  end
 end
