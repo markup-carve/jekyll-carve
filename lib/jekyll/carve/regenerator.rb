@@ -107,6 +107,8 @@ module Jekyll
       private
 
       def existing_file_modified?(path)
+        return super if metadata[path]["deps"].empty?
+
         DependencyWalk.new(self).modified?(path)
       end
     end
