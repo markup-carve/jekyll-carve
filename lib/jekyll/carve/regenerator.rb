@@ -120,7 +120,7 @@ module Jekyll
     # source. An include that did not resolve is watched the same way. Jekyll
     # resets all of it when the page file itself changes.
     #
-    # Each page (by URL) keeps the watched include paths its latest render
+    # Each page (by output path) keeps the watched include paths its latest render
     # reported under `carve_owners`; once every page of the build rendered, a
     # watch no page of the source reports any more is retired. Watches made
     # here for gone edges (`carve_kept`) are never retired: the edge may also
@@ -207,9 +207,9 @@ module Jekyll
       # After every page rendered, so the order of pages generated from one
       # source does not matter: retire each watch a page's previous render
       # reported that no page of the source reports any more. `live` maps
-      # each Carve page's key to the URLs its pages have in this build; a
-      # watch inside `layouts` is never retired, as Jekyll cannot register a
-      # missing layout.
+      # each Carve page's key to its pages' output paths in this build; a
+      # watch inside one of `layouts` is never retired, as Jekyll cannot
+      # register a missing layout.
       def reconcile(regenerator, live, layouts)
         reports = regenerator.carve_reports.group_by { |(key, _), _| key }
         (live.keys | reports.keys).each do |key|
@@ -224,21 +224,35 @@ module Jekyll
       def retire(entry, reports, live, layouts)
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
-        # A page whose URL changed no longer reports for its old one.
-        gone = owners.keys.reject { |url| live.include?(url) }
-        dropped = gone.flat_map { |url| owners.delete(url) }
+        # A page whose output moved no longer reports for its old path.
+        gone = owners.keys.reject { |output| live.include?(output) }
+        dropped = gone.flat_map { |output| owners.delete(output) }
         reports.each do |(_, page), reported|
-          previous = Array(owners[page.url])
-          owners[page.url] = reported.to_a - kept
-          dropped.concat(previous - owners[page.url])
+          output = page.destination(page.site.dest)
+          previous = Array(owners[output])
+          owners[output] = reported.to_a - kept
+          dropped.concat(previous - owners[output])
         end
         still = owners.values.flatten
         watch = entry[WATCH]
         return unless watch.is_a?(Hash)
 
         dropped.each do |path|
-          watch.delete(path) unless still.include?(path) || kept.include?(path) || path.start_with?(layouts)
+          watch.delete(path) unless still.include?(path) || kept.include?(path) || in_layouts?(path, layouts)
         end
+      end
+
+      # Lexically or through a symlink: the nearest existing ancestor of
+      # `path` is resolved.
+      def in_layouts?(path, layouts)
+        return true if layouts.any? { |dir| path.start_with?(dir) }
+
+        base = Pathname.new(path)
+        base = base.dirname until base.exist? || base.root?
+        real = File.join(base.realpath.to_s, Pathname.new(path).relative_path_from(base).to_s)
+        layouts.any? { |dir| real.start_with?(dir) }
+      rescue SystemCallError
+        false
       end
 
       # A resolved include whose directive path is not the file read (a

@@ -857,6 +857,41 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("absent.html")).to match(/class="back".*dee alone/m)
   end
 
+  it "keeps a watch when a skipped page's permalink names the same output" do
+    write("_includes/e.crv", "eee\n\n{{ spelled.crv }}\n")
+    write("spelled.crv", "---\n---\n\n{{ \"{{\" }} _includes/e.crv }}\n")
+    permalinks = ["/demo/"]
+    generator = Class.new(Jekyll::Generator) do
+      define_method(:generate) do |site|
+        site.pages.find { |page| page.name == "spelled.crv" }.data["permalink"] = permalinks.first
+      end
+    end
+    begin
+      build({}, incremental: true)
+      permalinks[0] = "/demo/index.html"
+      build({}, incremental: true)
+      write("_includes/spelled.crv", "spelled out\n")
+      build({}, incremental: true)
+      expect(output("demo/index.html")).to include("spelled out")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
+  it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
+    File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))
+    write("_includes/f.crv", "eff\n\n{{ ../_shared/absent2.crv }}\n")
+    write("shared.crv", "---\nlayout: absent2\nrender_with_liquid: false\n---\n\n{{ _includes/f.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/f.crv", "eff alone\n")
+    touch_later("_includes/f.crv")
+    build({}, incremental: true)
+    write("_shared/absent2.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("shared.html")).to match(/class="back".*eff alone/m)
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")

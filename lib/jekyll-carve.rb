@@ -142,7 +142,7 @@ module Jekyll
       def open_include_report(document)
         regenerator = document.site&.regenerator
         key = include_edges_key(document)
-        return if key.nil? || !document.respond_to?(:url) || !regenerator.respond_to?(:carve_reports)
+        return if key.nil? || !document.respond_to?(:destination) || !regenerator.respond_to?(:carve_reports)
         return if regenerator.disabled?
 
         regenerator.carve_reports[[key, document]] = Set.new
@@ -155,11 +155,17 @@ module Jekyll
 
         live = Hash.new { |hash, key| hash[key] = Set.new }
         (site.pages + site.documents).each do |page|
-          key = page.respond_to?(:url) && include_edges_key(page)
-          live[key] << page.url if key
+          key = page.respond_to?(:destination) && include_edges_key(page)
+          live[key] << page.destination(site.dest) if key
         end
-        layouts = File.join(site.in_source_dir(site.config["layouts_dir"].to_s), "")
-        Jekyll::Carve::IncludeEdges.reconcile(regenerator, live, layouts)
+        Jekyll::Carve::IncludeEdges.reconcile(regenerator, live, layout_dirs(site))
+      end
+
+      def layout_dirs(site)
+        dir = site.in_source_dir(site.config["layouts_dir"].to_s)
+        dirs = [File.join(dir, "")]
+        dirs << File.join(File.realpath(dir), "") if File.exist?(dir)
+        dirs
       end
 
       # The containment root configured under `carve.include_root`, or nil when
