@@ -115,22 +115,24 @@ module Jekyll
     module IncludeEdges
       module_function
 
-      # The page renders from its current file, so its mtime is recorded too:
-      # Jekyll keeps the old one when a dependency answered modified first,
-      # and a page whose own edit dropped an include would rebuild once more.
+      # A page whose own file changed is re-added as Jekyll does for an own
+      # change (all edges reset, Liquid registers its own again during this
+      # render). Jekyll skips that when a dependency answered modified first,
+      # and the page would then rebuild once more on the next build.
       def forget(regenerator, key)
         entry = regenerator.metadata[key]
         return unless entry
+        return regenerator.add(key) if stale?(key, entry)
 
         owned = Array(entry.delete("carve_deps"))
         entry["deps"] -= owned unless owned.empty?
         entry.delete("carve_missing")
-        entry["mtime"] = File.mtime(key) if File.exist?(key)
       end
 
       def record(regenerator, key, target)
         return regenerator.add_dependency(key, target) unless regenerator.respond_to?(:metadata)
 
+        refresh(regenerator, target)
         entry = regenerator.metadata[key]
         return if entry.nil? || entry["deps"].include?(target)
 
@@ -144,6 +146,18 @@ module Jekyll
 
         missing = (entry["carve_missing"] ||= [])
         missing << target unless missing.include?(target)
+      end
+
+      # A fragment no page renders is re-added only by a dependency walk that
+      # reaches it; one that was deleted and re-created would otherwise keep
+      # its old mtime and rebuild its includer once more.
+      def refresh(regenerator, target)
+        entry = regenerator.metadata[target]
+        regenerator.add(target) if entry && entry["deps"].empty? && stale?(target, entry)
+      end
+
+      def stale?(path, entry)
+        File.exist?(path) && !entry["mtime"].eql?(File.mtime(path))
       end
 
       def appeared?(entry)

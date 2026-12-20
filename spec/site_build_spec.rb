@@ -249,15 +249,58 @@ RSpec.describe "Carve includes in a site build" do
 
   it "keeps a Liquid include edge when the Carve edges are replaced" do
     write("_includes/note.html", "liquid note\n")
-    write("mix.crv", "---\n---\n\n{% include note.html %}\n\n{{ _includes/frag.crv }}\n")
+    write("mix.crv", "---\n---\n\n{% include note.html %}\n\n{% raw %}{{ _includes/frag.crv }}{% endraw %}\n")
     build({}, incremental: true)
-    write("mix.crv", "---\n---\n\n{% include note.html %}\n\nno carve include\n")
-    touch_later("mix.crv")
+    expect(output("mix.html")).to include("liquid note", "fragment body")
+    write("_includes/frag.crv", "fragment edited\n")
+    touch_later("_includes/frag.crv")
     build({}, incremental: true)
+    expect(output("mix.html")).to include("fragment edited")
     write("_includes/note.html", "liquid edited\n")
     touch_later("_includes/note.html")
     build({}, incremental: true)
     expect(output("mix.html")).to include("liquid edited")
+  end
+
+  it "rebuilds a page once after an excluded fragment is deleted and re-created" do
+    write("uses.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
+    build({}, incremental: true)
+    write("_includes/frag.crv", "fragment again\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("uses.html")).to include("fragment again")
+    age_output("uses.html")
+    build({}, incremental: true)
+    expect(output_aged?("uses.html")).to be(true)
+  end
+
+  it "rebuilds an includer when a part from an unwritten collection changes" do
+    config_parts = { "parts" => { "output" => false } }
+    write("_parts/part.crv", "---\nrender_with_liquid: false\n---\n\npart body\n")
+    write("usespart.crv", "---\nrender_with_liquid: false\n---\n\n{{ _parts/part.crv }}\n")
+    build_with(config_parts)
+    write("_parts/part.crv", "---\nrender_with_liquid: false\n---\n\npart edited\n")
+    touch_later("_parts/part.crv")
+    build_with(config_parts)
+    expect(output("usespart.html")).to include("part edited")
+    build_with(config_parts)
+    expect(output("usespart.html")).to include("part edited")
+  end
+
+  it "leaves a missing tilde include literal" do
+    write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
+    build({}, incremental: true)
+    expect(output("tilde.html")).to include("{{ ~nobody-here.crv }}")
+  end
+
+  def build_with(collections)
+    config = Jekyll.configuration(
+      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+      "quiet" => true, "collections" => collections, "carve" => { "includes" => true }
+    )
+    Jekyll::Site.new(config).process
   end
 
   it "walks a dependency cycle persisted in the metadata without recursing forever" do

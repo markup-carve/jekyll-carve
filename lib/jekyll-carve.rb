@@ -539,15 +539,18 @@ module Jekyll
       # Rebuild the page once an include that did not resolve appears.
       #
       # The engine reports the directive as written, relative to the file that
-      # holds it. A target outside the root is not watched: containment would
-      # refuse it anyway.
+      # holds it. Only an absent target is watched: an existing one that did
+      # not resolve (a directory, unreadable or not text) would answer
+      # "appeared" on every build. A target outside the root is not watched:
+      # containment would refuse it anyway. Pathname, not File.expand_path,
+      # so a leading `~` stays part of the path as it is for the engine.
       def watch_missing_include(document, root, dependency)
         regenerator = document.site&.regenerator
         return unless regenerator.respond_to?(:metadata) && dependency[:path] && dependency[:from]
 
-        base = File.dirname(File.expand_path(dependency[:from].to_s, root))
-        target = File.expand_path(dependency[:path].to_s, base)
-        return unless target.start_with?(File.join(File.expand_path(root), ""))
+        base = Pathname.new(root.to_s).cleanpath
+        target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
+        return if File.exist?(target) || !target.start_with?(File.join(base.to_s, ""))
 
         Jekyll::Carve::IncludeEdges.watch_missing(regenerator, regenerator_key(document), target)
       end
