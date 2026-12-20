@@ -73,7 +73,8 @@ module Jekyll
         @on_stack[node] = true
         entry = @regenerator.metadata[node]
         @deps[node] = entry ? entry["deps"].dup : []
-        @own_change[node] = entry.nil? || !(File.exist?(node) && entry["mtime"].eql?(File.mtime(node)))
+        @own_change[node] = entry.nil? || !(File.exist?(node) && entry["mtime"].eql?(File.mtime(node))) ||
+                            IncludeEdges.appeared?(entry)
       end
 
       # Pop the component rooted at `node` and give every member one answer.
@@ -102,12 +103,61 @@ module Jekyll
       end
     end
 
+    # The include edges a Carve render owns in a page's metadata entry.
+    #
+    # Jekyll only resets a page's `deps` when the page file itself changes, so
+    # an edge to an include the page no longer reads (or that was deleted)
+    # would stay, and a missing file answers modified on every build. Carve
+    # edges are therefore recorded under `carve_deps` and dropped before each
+    # render, which registers what it read again. Edges Liquid registered are
+    # not listed there and stay. An include that did not resolve is watched
+    # under `carve_missing` instead, so creating it rebuilds the page once.
+    module IncludeEdges
+      module_function
+
+      # The page renders from its current file, so its mtime is recorded too:
+      # Jekyll keeps the old one when a dependency answered modified first,
+      # and a page whose own edit dropped an include would rebuild once more.
+      def forget(regenerator, key)
+        entry = regenerator.metadata[key]
+        return unless entry
+
+        owned = Array(entry.delete("carve_deps"))
+        entry["deps"] -= owned unless owned.empty?
+        entry.delete("carve_missing")
+        entry["mtime"] = File.mtime(key) if File.exist?(key)
+      end
+
+      def record(regenerator, key, target)
+        return regenerator.add_dependency(key, target) unless regenerator.respond_to?(:metadata)
+
+        entry = regenerator.metadata[key]
+        return if entry.nil? || entry["deps"].include?(target)
+
+        regenerator.add_dependency(key, target)
+        (entry["carve_deps"] ||= []) << target if entry["deps"].include?(target)
+      end
+
+      def watch_missing(regenerator, key, target)
+        entry = regenerator.metadata[key]
+        return if entry.nil? || regenerator.disabled?
+
+        missing = (entry["carve_missing"] ||= [])
+        missing << target unless missing.include?(target)
+      end
+
+      def appeared?(entry)
+        Array(entry["carve_missing"]).any? { |path| File.exist?(path) }
+      end
+    end
+
     # Routes Jekyll's recursive dependency check through DependencyWalk.
     module CycleSafeRegenerator
       private
 
       def existing_file_modified?(path)
-        return super if metadata[path]["deps"].empty?
+        entry = metadata[path]
+        return super if entry["deps"].empty? && Array(entry["carve_missing"]).empty?
 
         DependencyWalk.new(self).modified?(path)
       end

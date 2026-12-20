@@ -131,6 +131,19 @@ module Jekyll
         @lint_settings = nil
       end
 
+      # Drop the include edges the page's last Carve render registered.
+      #
+      # Runs before the page renders, so this render registers what it reads
+      # now and an include it stopped reading, or that was deleted, no longer
+      # marks the page modified on every later incremental build.
+      def forget_include_edges(document)
+        regenerator = document.site&.regenerator
+        return unless matches(document.extname) && regenerator.respond_to?(:metadata)
+
+        key = regenerator_key(document)
+        Jekyll::Carve::IncludeEdges.forget(regenerator, key) if key
+      end
+
       # The containment root configured under `carve.include_root`, or nil when
       # `carve.includes` is off.
       #
@@ -515,10 +528,28 @@ module Jekyll
                              "#{page}: #{suppressed} further include warnings suppressed"
         end
         Array(result[:dependencies]).each do |dependency|
-          next unless dependency[:read] && dependency[:file]
-
-          register_dependency(document, File.join(root, dependency[:file].to_s))
+          if dependency[:read] && dependency[:file]
+            register_dependency(document, File.join(root, dependency[:file].to_s))
+          else
+            watch_missing_include(document, root, dependency)
+          end
         end
+      end
+
+      # Rebuild the page once an include that did not resolve appears.
+      #
+      # The engine reports the directive as written, relative to the file that
+      # holds it. A target outside the root is not watched: containment would
+      # refuse it anyway.
+      def watch_missing_include(document, root, dependency)
+        regenerator = document.site&.regenerator
+        return unless regenerator.respond_to?(:metadata) && dependency[:path] && dependency[:from]
+
+        base = File.dirname(File.expand_path(dependency[:from].to_s, root))
+        target = File.expand_path(dependency[:path].to_s, base)
+        return unless target.start_with?(File.join(File.expand_path(root), ""))
+
+        Jekyll::Carve::IncludeEdges.watch_missing(regenerator, regenerator_key(document), target)
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
@@ -535,7 +566,7 @@ module Jekyll
 
         key = regenerator_key(document)
         # A self-edge adds nothing: Jekyll checks the page's own mtime anyway.
-        regenerator.add_dependency(key, target) unless key == target
+        Jekyll::Carve::IncludeEdges.record(regenerator, key, target) unless key == target
       end
 
       # The path Jekyll's regenerator files this page under. For a page that is
@@ -709,6 +740,9 @@ end
 
 Jekyll::Hooks.register %i[pages documents], :pre_render do |document|
   Jekyll::Carve::Rendering.with(document)
+  Array(document.site&.converters).each do |converter|
+    converter.forget_include_edges(document) if converter.is_a?(Jekyll::Carve::Converter)
+  end
 end
 
 Jekyll::Hooks.register %i[pages documents], :post_render do |_document|

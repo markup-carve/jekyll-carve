@@ -197,6 +197,69 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("b.html")).to be(true)
   end
 
+  it "rebuilds a page once after its include is deleted, then skips it" do
+    write("pg.crv", "---\nrender_with_liquid: false\n---\n\npage\n\n{{ inc.crv }}\n")
+    write("inc.crv", "---\nrender_with_liquid: false\n---\n\ninc body\n")
+    build({}, incremental: true)
+    expect(output("pg.html")).to include("inc body")
+    File.delete(File.join(@dir, "src", "inc.crv"))
+    age_output("pg.html")
+    build({}, incremental: true)
+    expect(output_aged?("pg.html")).to be(false)
+    expect(output("pg.html")).to include("{{ inc.crv }}")
+    age_output("pg.html")
+    build({}, incremental: true)
+    expect(output_aged?("pg.html")).to be(true)
+    write("inc.crv", "---\nrender_with_liquid: false\n---\n\ninc back\n")
+    build({}, incremental: true)
+    expect(output("pg.html")).to include("inc back")
+    age_output("pg.html")
+    build({}, incremental: true)
+    expect(output_aged?("pg.html")).to be(true)
+  end
+
+  it "drops a transitive include edge once an edit removed it and the file is gone" do
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\nalpha\n\n{{ b.crv }}\n")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta\n\n{{ c.crv }}\n")
+    write("c.crv", "---\nrender_with_liquid: false\n---\n\ngamma\n")
+    build({}, incremental: true)
+    expect(output("a.html")).to include("gamma")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta alone\n")
+    touch_later("b.crv")
+    File.delete(File.join(@dir, "src", "c.crv"))
+    build({}, incremental: true)
+    expect(output("a.html")).to include("beta alone")
+    expect(output("a.html")).not_to include("gamma")
+    age_output("a.html")
+    build({}, incremental: true)
+    expect(output_aged?("a.html")).to be(true)
+  end
+
+  it "rebuilds a page once a missing include of a nested child appears" do
+    write("top.crv", "---\nrender_with_liquid: false\n---\n\n{{ deep/kid.crv }}\n")
+    write("deep/kid.crv", "kid\n\n{{ leaf.crv }}\n")
+    build({}, incremental: true)
+    age_output("top.html")
+    build({}, incremental: true)
+    expect(output_aged?("top.html")).to be(true)
+    write("deep/leaf.crv", "leaf arrived\n")
+    build({}, incremental: true)
+    expect(output("top.html")).to include("leaf arrived")
+  end
+
+  it "keeps a Liquid include edge when the Carve edges are replaced" do
+    write("_includes/note.html", "liquid note\n")
+    write("mix.crv", "---\n---\n\n{% include note.html %}\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("mix.crv", "---\n---\n\n{% include note.html %}\n\nno carve include\n")
+    touch_later("mix.crv")
+    build({}, incremental: true)
+    write("_includes/note.html", "liquid edited\n")
+    touch_later("_includes/note.html")
+    build({}, incremental: true)
+    expect(output("mix.html")).to include("liquid edited")
+  end
+
   it "walks a dependency cycle persisted in the metadata without recursing forever" do
     %w[x.crv y.crv z.crv].each { |name| write(name, "#{name}\n") }
     site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"),
