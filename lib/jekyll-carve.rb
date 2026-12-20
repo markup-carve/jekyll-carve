@@ -560,7 +560,7 @@ module Jekyll
         real_root = File.realpath(root)
         path = Pathname.new(target)
         rest = []
-        until path.exist? || path.root?
+        until path.symlink? || path.exist? || path.root?
           rest.unshift(path.basename.to_s)
           path = path.dirname
         end
@@ -758,6 +758,10 @@ end
 
 Jekyll::Hooks.register %i[pages documents], :pre_render do |document|
   Jekyll::Carve::Rendering.with(document)
+end
+
+# Ahead of every other render hook, so edges they register are not dropped.
+Jekyll::Hooks.register %i[pages documents], :pre_render, priority: 1_000_000 do |document|
   Array(document.site&.converters).each do |converter|
     converter.forget_include_edges(document) if converter.is_a?(Jekyll::Carve::Converter)
   end

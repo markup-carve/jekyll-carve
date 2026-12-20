@@ -369,6 +369,63 @@ RSpec.describe "Carve includes in a site build" do
     end
   end
 
+  it "keeps a hook dependency when the page and its include change together" do
+    write("_data/info.yml", "name: one\n")
+    write("both.crv", "---\nrender_with_liquid: false\n---\n\nboth\n\n{{ _includes/frag.crv }}\n")
+    data_file = File.join(@dir, "src", "_data", "info.yml")
+    hook = proc do |document|
+      next unless document.relative_path == "both.crv"
+
+      document.site.regenerator.add_dependency(document.site.in_source_dir("both.crv"), data_file)
+    end
+    Jekyll::Hooks.register :pages, :pre_render, priority: :high, &hook
+    begin
+      build({}, incremental: true)
+      write("both.crv", "---\nrender_with_liquid: false\n---\n\nboth edited\n\n{{ _includes/frag.crv }}\n")
+      write("_includes/frag.crv", "fragment edited\n")
+      touch_later("both.crv")
+      touch_later("_includes/frag.crv")
+      build({}, incremental: true)
+      age_output("both.html")
+      write("_data/info.yml", "name: two\n")
+      touch_later("_data/info.yml")
+      build({}, incremental: true)
+      expect(output_aged?("both.html")).to be(false)
+    ensure
+      Jekyll::Hooks.instance_variable_get(:@registry)[:pages][:pre_render].delete(hook)
+    end
+  end
+
+  it "retires a legacy transitive edge that is no longer read once its file is deleted" do
+    write("lp.crv", "---\nrender_with_liquid: false\n---\n\n{{ lc.crv }}\n")
+    write("lc.crv", "---\nrender_with_liquid: false\n---\n\nchild\n\n{{ ll.crv }}\n")
+    write("ll.crv", "---\nrender_with_liquid: false\n---\n\nleaf\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_owned carve_deps].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    write("lc.crv", "---\nrender_with_liquid: false\n---\n\nchild alone\n")
+    touch_later("lc.crv")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "ll.crv"))
+    build({}, incremental: true)
+    age_output("lp.html")
+    build({}, incremental: true)
+    expect(output_aged?("lp.html")).to be(true)
+  end
+
+  it "does not watch an include behind a dangling symlink that leaves the root" do
+    File.symlink(File.join(@dir, "nowhere"), File.join(@dir, "src", "_dangling"))
+    write("dang.crv", "---\nrender_with_liquid: false\n---\n\n{{ _dangling/x.crv }}\n")
+    build({}, incremental: true)
+    FileUtils.mkdir_p(File.join(@dir, "nowhere"))
+    File.write(File.join(@dir, "nowhere", "x.crv"), "outside\n")
+    age_output("dang.html")
+    build({}, incremental: true)
+    expect(output_aged?("dang.html")).to be(true)
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)

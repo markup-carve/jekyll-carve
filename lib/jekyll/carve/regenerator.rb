@@ -121,12 +121,12 @@ module Jekyll
       # A page whose own file changed is re-added as Jekyll does for an own
       # change (all edges reset, Liquid registers its own again during this
       # render). Jekyll skips that when a dependency answered modified first,
-      # and the page would then rebuild once more on the next build.
+      # and the page would then rebuild once more on the next build. This runs
+      # in the first `pre_render` hook, before any other hook registers edges.
       #
-      # An entry without the ownership mark (fresh, or persisted by an older
-      # release) keeps its edges, since another plugin may have registered
-      # them this build; only edges to files that no longer exist are dropped,
-      # and the edges this render registers again are claimed.
+      # An entry without the ownership mark (persisted by an older release)
+      # keeps its edges as `carve_legacy`: one this render registers again is
+      # claimed, one whose file is gone is dropped.
       def forget(regenerator, key)
         entry = regenerator.metadata[key]
         return unless entry
@@ -134,15 +134,21 @@ module Jekyll
         if stale?(key, entry)
           regenerator.add(key)
           entry = regenerator.metadata[key]
-        elsif entry[OWNED]
-          entry["deps"] -= Array(entry.delete("carve_deps"))
-          entry.delete("carve_unresolved")
-          entry.delete("carve_claim")
-        else
-          entry["deps"] = entry["deps"].select { |dep| File.exist?(dep) }
-          entry["carve_claim"] = true
+        elsif !entry[OWNED]
+          entry["carve_legacy"] = entry["deps"].dup
         end
         entry[OWNED] = true
+        entry["deps"] -= Array(entry.delete("carve_deps"))
+        entry.delete("carve_unresolved")
+        drop_gone_legacy(entry)
+      end
+
+      def drop_gone_legacy(entry)
+        legacy = Array(entry.delete("carve_legacy"))
+        gone = legacy.reject { |dep| File.exist?(dep) }
+        entry["deps"] -= gone
+        legacy -= gone
+        entry["carve_legacy"] = legacy unless legacy.empty?
       end
 
       def record(regenerator, key, target)
@@ -152,11 +158,16 @@ module Jekyll
         entry = regenerator.metadata[key]
         return if entry.nil?
 
-        # An edge already present belongs to Liquid or another plugin, except
-        # while an unmarked entry is taken over.
-        claimable = entry["carve_claim"] || !entry["deps"].include?(target)
+        # An edge already present belongs to Liquid or another plugin, unless
+        # an older release recorded it.
+        legacy = Array(entry["carve_legacy"])
+        claimable = legacy.include?(target) || !entry["deps"].include?(target)
         regenerator.add_dependency(key, target)
-        claim(entry, target) if claimable && entry["deps"].include?(target)
+        return unless claimable && entry["deps"].include?(target)
+
+        claim(entry, target)
+        legacy.delete(target)
+        legacy.empty? ? entry.delete("carve_legacy") : entry["carve_legacy"] = legacy
       end
 
       def claim(entry, target)
