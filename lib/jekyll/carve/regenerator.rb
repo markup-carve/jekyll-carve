@@ -23,6 +23,7 @@ module Jekyll
         @stack = []
         @on_stack = {}
         @own_change = {}
+        @watch_fired = {}
         @deps = {}
       end
 
@@ -73,8 +74,8 @@ module Jekyll
         @on_stack[node] = true
         entry = @regenerator.metadata[node]
         @deps[node] = entry ? entry["deps"].dup : []
-        @own_change[node] = entry.nil? || !(File.exist?(node) && entry["mtime"].eql?(File.mtime(node))) ||
-                            IncludeEdges.unresolved_changed?(entry)
+        @own_change[node] = entry.nil? || !(File.exist?(node) && entry["mtime"].eql?(File.mtime(node)))
+        @watch_fired[node] = entry && IncludeEdges.watch_fired?(entry)
       end
 
       # Pop the component rooted at `node` and give every member one answer.
@@ -86,7 +87,9 @@ module Jekyll
           members << member
           break if member == node
         end
-        modified = members.any? { |member| @own_change[member] || outside_modified?(member, members) }
+        modified = members.any? do |member|
+          @own_change[member] || @watch_fired[member] || outside_modified?(member, members)
+        end
         members.each { |member| record(member, modified, members) }
       end
 
@@ -103,89 +106,48 @@ module Jekyll
       end
     end
 
-    # The include edges a Carve render owns in a page's metadata entry.
+    # Keeps a Carve page's dependencies from answering modified forever.
     #
-    # Jekyll only resets a page's `deps` when the page file itself changes, so
-    # an edge to an include the page no longer reads (or that was deleted)
-    # would stay, and a missing file answers modified on every build. Carve
-    # edges are therefore recorded under `carve_deps` and dropped before each
-    # render, which registers what it read again. Edges Liquid registered are
-    # not listed there and stay. An include that did not resolve is watched
-    # under `carve_unresolved` with the mtime it had (nil when absent), so a
-    # created or repaired target rebuilds the page once.
+    # Jekyll resets a page's `deps` only when the page file itself changes,
+    # and a dependency whose file is gone answers modified on every check. So
+    # when a Carve page renders, an edge to a file that no longer exists is
+    # turned into a watch under `carve_watch` (path to file state), which
+    # fires once the file comes back. Edges to existing files are left alone:
+    # they never cause a rebuild on their own, and they may belong to Liquid,
+    # a layout, another plugin or another page generated from the same
+    # source. An include that did not resolve is watched the same way.
     module IncludeEdges
-      OWNED = "carve_owned"
+      WATCH = "carve_watch"
 
       module_function
 
       # A page whose own file changed is re-added as Jekyll does for an own
-      # change (all edges reset, Liquid registers its own again during this
-      # render). Jekyll skips that when a dependency answered modified first,
-      # and the page would then rebuild once more on the next build.
-      #
-      # An entry without the ownership mark (persisted by an older release)
-      # keeps its edges as `carve_legacy`: one this render registers again is
-      # claimed, one whose file is gone becomes a watch.
+      # change (edges reset; every hook, Liquid and Carve register theirs
+      # again during this render). Jekyll skips that when a dependency
+      # answered modified first, and the page would rebuild once more.
       def forget(regenerator, key)
         entry = regenerator.metadata[key]
         return unless entry
+        return regenerator.add(key) if stale?(key, entry)
 
-        if stale?(key, entry)
-          regenerator.add(key)
-          entry = regenerator.metadata[key]
-        elsif !entry[OWNED]
-          entry["carve_legacy"] = entry["deps"].dup
-        end
-        entry[OWNED] = true
-        entry["deps"] -= Array(entry.delete("carve_deps"))
-        entry.delete("carve_unresolved")
-        drop_gone_legacy(entry)
-      end
-
-      # A gone legacy edge may be a layout or another plugin's, so it turns
-      # into a `carve_gone` watch that lasts until the file comes back; that
-      # rebuilds the page once, and whoever still reads the file registers it.
-      def drop_gone_legacy(entry)
-        gone_watch = entry.delete("carve_gone") || {}
-        gone_watch.select! { |path, seen| state(path).eql?(seen) }
-        legacy = Array(entry.delete("carve_legacy"))
-        gone = legacy.reject { |dep| File.exist?(dep) }
+        watch = entry.delete(WATCH) || {}
+        watch.select! { |path, seen| state(path).eql?(seen) }
+        gone = entry["deps"].reject { |dep| File.exist?(dep) }
         entry["deps"] -= gone
-        gone.each { |dep| gone_watch[dep] = state(dep) }
-        legacy -= gone
-        entry["carve_legacy"] = legacy unless legacy.empty?
-        entry["carve_gone"] = gone_watch unless gone_watch.empty?
+        gone.each { |dep| watch[dep] = state(dep) }
+        entry[WATCH] = watch unless watch.empty?
       end
 
       def record(regenerator, key, target)
-        return regenerator.add_dependency(key, target) unless regenerator.respond_to?(:metadata)
-
-        refresh(regenerator, target)
-        entry = regenerator.metadata[key]
-        return if entry.nil?
-
-        # An edge already present belongs to Liquid or another plugin, unless
-        # an older release recorded it.
-        legacy = Array(entry["carve_legacy"])
-        claimable = legacy.include?(target) || !entry["deps"].include?(target)
+        refresh(regenerator, target) if regenerator.respond_to?(:metadata)
         regenerator.add_dependency(key, target)
-        return unless claimable && entry["deps"].include?(target)
-
-        claim(entry, target)
-        legacy.delete(target)
-        legacy.empty? ? entry.delete("carve_legacy") : entry["carve_legacy"] = legacy
       end
 
-      def claim(entry, target)
-        owned = (entry["carve_deps"] ||= [])
-        owned << target unless owned.include?(target)
-      end
-
-      def watch_unresolved(regenerator, key, target)
+      def watch(regenerator, key, target)
         entry = regenerator.metadata[key]
         return if entry.nil? || regenerator.disabled?
 
-        (entry["carve_unresolved"] ||= {})[target] = state(target)
+        (entry[WATCH] ||= {})[target] = state(target)
       end
 
       # A fragment no page renders is re-added only by a dependency walk that
@@ -211,31 +173,36 @@ module Jekyll
         nil
       end
 
-      def unresolved_changed?(entry)
-        [entry["carve_unresolved"], entry["carve_gone"]].any? do |watch|
-          watch.is_a?(Hash) && watch.any? { |path, seen| !state(path).eql?(seen) }
-        end
+      def watch_fired?(entry)
+        watch = entry[WATCH]
+        watch.is_a?(Hash) && watch.any? { |path, seen| !state(path).eql?(seen) }
       end
     end
 
     # Routes Jekyll's recursive dependency check through DependencyWalk.
     module CycleSafeRegenerator
-      # A Carve page about to render drops its Carve edges here, once per
-      # build: this is before any render hook or Liquid registers edges, so
-      # theirs are never touched.
+      # A Carve page about to render settles its edges here, once per key and
+      # build, before any render hook or Liquid registers edges.
       def regenerate?(document)
         result = super
         forget_carve_edges(document) if result && !disabled? && (document.is_a?(Page) || document.is_a?(Document))
         result
       end
 
-      # A build that failed before its metadata was written (`jekyll serve`
-      # keeps this object) is rolled back to the metadata it started from, so
-      # the pages it did not write stay pending.
-      def clear_cache
-        @metadata = @carve_snapshot if @carve_snapshot
-        @carve_snapshot = disabled? ? nil : Marshal.load(Marshal.dump(metadata))
+      # Called from the `:site, :after_reset` hook. A build that failed before
+      # its metadata was written (`jekyll serve` keeps this object) is rolled
+      # back to the metadata it started from, so the pages it did not write
+      # stay pending.
+      def begin_carve_build
         @carve_forgotten = nil
+        return @carve_snapshot = nil if disabled?
+
+        @metadata = @carve_snapshot if @carve_snapshot
+        @carve_snapshot = Marshal.load(Marshal.dump(metadata))
+      end
+
+      def clear
+        @carve_snapshot = nil
         super
       end
 
@@ -261,7 +228,7 @@ module Jekyll
 
       def existing_file_modified?(path)
         entry = metadata[path]
-        return super if entry["deps"].empty? && !entry["carve_unresolved"] && !entry["carve_gone"]
+        return super if entry["deps"].empty? && !entry[IncludeEdges::WATCH]
 
         DependencyWalk.new(self).modified?(path)
       end

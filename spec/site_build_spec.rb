@@ -532,6 +532,8 @@ RSpec.describe "Carve includes in a site build" do
       build({}, incremental: true)
       expect(output("one.html")).to include("first fragment")
       expect(output("two.html")).to include("second fragment")
+      File.delete(File.join(@dir, "out", "two.html"))
+      build({}, incremental: true)
       write("_includes/one.crv", "first edited\n")
       touch_later("_includes/one.crv")
       build({}, incremental: true)
@@ -539,6 +541,35 @@ RSpec.describe "Carve includes in a site build" do
     ensure
       Jekyll::Generator.instance_variable_get(:@children).delete(generator)
     end
+  end
+
+  it "keeps a layout watch when a watched include appears first" do
+    write("_layouts/plain.html", "<main>{{ content }}</main>\n")
+    write("twowatch.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/later.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_layouts", "plain.html"))
+    build({}, incremental: true)
+    write("_includes/later.crv", "later body\n")
+    build({}, incremental: true)
+    expect(output("twowatch.html")).to include("later body")
+    write("_layouts/plain.html", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("twowatch.html")).to include("class=\"back\"", "later body")
+  end
+
+  it "still forces a full rebuild after Regenerator#clear" do
+    write("cleared.crv", "---\nrender_with_liquid: false\n---\n\ncleared\n")
+    build({}, incremental: true)
+    config = Jekyll.configuration(
+      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+      "quiet" => true, "carve" => { "includes" => true }
+    )
+    site = Jekyll::Site.new(config)
+    site.regenerator.clear
+    expect(site.regenerator.metadata).to be_empty
+    age_output("cleared.html")
+    site.process
+    expect(output_aged?("cleared.html")).to be(false)
   end
 
   it "leaves a missing tilde include literal" do

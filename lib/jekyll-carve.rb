@@ -131,12 +131,8 @@ module Jekyll
         @lint_settings = nil
       end
 
-      # The metadata key whose Carve include edges are reset before this
-      # document renders, or nil when it is not a Carve page.
-      #
-      # Called once Jekyll decided the page renders, so this render registers
-      # what it reads now and an include it stopped reading, or that was
-      # deleted, no longer marks the page modified on every later build.
+      # The metadata key whose edges are settled before this document renders
+      # (see Jekyll::Carve::IncludeEdges), or nil when it is not a Carve page.
       def include_edges_key(document)
         regenerator_key(document) if matches(document.extname)
       end
@@ -550,7 +546,7 @@ module Jekyll
         target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
         return unless target.start_with?(File.join(base.to_s, ""))
 
-        Jekyll::Carve::IncludeEdges.watch_unresolved(regenerator, regenerator_key(document), target)
+        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target)
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
@@ -756,6 +752,11 @@ end
 #
 # `converters` is nil the first time this fires: `Site#initialize` calls `reset`
 # BEFORE `setup`, and `setup` is what builds the converter list.
+Jekyll::Hooks.register :site, :after_reset do |site|
+  regenerator = site.respond_to?(:regenerator) ? site.regenerator : nil
+  regenerator.begin_carve_build if regenerator.respond_to?(:begin_carve_build)
+end
+
 Jekyll::Hooks.register :site, :after_reset do |site|
   Array(site.converters).each do |converter|
     next unless converter.is_a?(Jekyll::Carve::Converter)
