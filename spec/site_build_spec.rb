@@ -975,6 +975,46 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("tilded.html")).to include("pee alone")
   end
 
+  it "keeps a layout watch whose symlink target climbs out of another symlink" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts", "parts", "assets"))
+    File.symlink(File.join(@dir, "src", "_layouts", "parts", "assets"), File.join(@dir, "src", "_includes", "theme2"))
+    File.symlink("theme2/../absent7.crv", File.join(@dir, "src", "_includes", "lay7.crv"))
+    write("_includes/q.crv", "queue\n\n{{ lay7.crv }}\n")
+    write("climb.crv", "---\nlayout: parts/absent7\nrender_with_liquid: false\n---\n\n{{ _includes/q.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/q.crv", "queue alone\n")
+    touch_later("_includes/q.crv")
+    build({}, incremental: true)
+    write("_layouts/parts/absent7.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("climb.html")).to match(/class="back".*queue alone/m)
+  end
+
+  it "builds over a dangling include symlink whose target is not valid UTF-8" do
+    File.symlink("bad-\xFF.crv".b, File.join(@dir, "src", "_includes", "badname.crv"))
+    write("_includes/r.crv", "are\n\n{{ badname.crv }}\n")
+    write("badlink.crv", "---\nlayout: nolayout\nrender_with_liquid: false\n---\n\n{{ _includes/r.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/r.crv", "are alone\n")
+    touch_later("_includes/r.crv")
+    expect { build({}, incremental: true) }.not_to raise_error
+  end
+
+  it "keeps the watches of one destination when another one is built" do
+    write("twodest.crv", "---\n---\n\ntee\n\n{% if site.with_leaf %}{{ \"{{\" }} _includes/dest-leaf.crv }}{% endif %}\n")
+    config = lambda do |dest, with_leaf|
+      Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, dest),
+        "quiet" => true, "with_leaf" => with_leaf, "carve" => { "includes" => true }
+      )
+    end
+    Jekyll::Site.new(config.call("out", true)).process
+    Jekyll::Site.new(config.call("out2", false)).process
+    write("_includes/dest-leaf.crv", "dest leaf\n")
+    Jekyll::Site.new(config.call("out", true)).process
+    expect(output("twodest.html")).to include("dest leaf")
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")

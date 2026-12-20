@@ -131,6 +131,7 @@ module Jekyll
       GUESSED = "carve_guessed"
       OWNERS = "carve_owners"
       KEPT = "carve_kept"
+      LAYOUTS = "carve_layouts"
 
       module_function
 
@@ -208,36 +209,45 @@ module Jekyll
       # source does not matter: retire each watch a page's previous render
       # reported that no page of the source reports any more. A page that
       # left the build keeps its list: its output may come back unrendered.
-      # `layouts` maps each key to the layout names its pages request; a watch
-      # on such a file is never retired, as Jekyll cannot register a missing
-      # layout.
-      def reconcile(regenerator, layouts)
+      # A watch on a file a page's last render requested as a layout is never
+      # retired, as Jekyll cannot register a missing layout.
+      def reconcile(regenerator)
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
-          retire(entry, reports, layouts.fetch(key, Set.new)) if entry
+          retire(entry, reports) if entry
         end
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports, layouts)
+      def retire(entry, reports)
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
-        dropped = []
-        reports.each do |(_, page), reported|
+        layouts = (entry[LAYOUTS] ||= {})
+        dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
+          layouts[output] = layout_chain(page)
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
-          dropped.concat(previous - owners[output])
+          previous - owners[output]
         end
-        still = owners.values.flatten
         watch = entry[WATCH]
         return unless watch.is_a?(Hash)
 
-        dropped.each do |path|
-          next if still.include?(path) || kept.include?(path) || layout_file?(path, layouts)
+        protected = owners.values.flatten | kept
+        names = layouts.values.flatten.uniq
+        dropped.each { |path| watch.delete(path) unless protected.include?(path) || layout_file?(path, names) }
+      end
 
-          watch.delete(path)
+      # The layout names a page requests, its own and each one's parent, down
+      # to the first that is missing; looked up as Jekyll does, by `to_s`.
+      def layout_chain(page)
+        names = []
+        name = page.data["layout"]
+        until name.nil? || names.include?(name.to_s)
+          names << name.to_s
+          name = page.site.layouts[name.to_s]&.data&.fetch("layout", nil)
         end
+        names
       end
 
       # Named like a requested layout, subdirectories included, as written or
@@ -249,30 +259,30 @@ module Jekyll
         end
       end
 
-      # Where `path` leads through every symlink, dangling ones included. A
+      # Where `path` leads through every symlink, dangling ones included, in
+      # file system order (`..` after a link means its target's parent). A
       # link target is a literal path: no `~` expansion.
       def resolve(path, hops = 0)
         current = Pathname.new(path)
         while hops < 40
           return current.realpath.to_s if current.exist? && !current.symlink?
+          return (Pathname.new(resolve(current.dirname.to_s, hops + 1)) + current.basename).to_s unless current.symlink?
 
-          if current.symlink?
-            current = (current.dirname + current.readlink).cleanpath
-          else
-            parent = Pathname.new(resolve(current.dirname.to_s, hops + 1))
-            return (parent + current.basename).to_s
-          end
+          link = current.readlink
+          current = link.absolute? ? link : Pathname.new(File.join(current.dirname.to_s, link.to_s))
           hops += 1
         end
         current.to_s
-      rescue SystemCallError
+      rescue SystemCallError, ArgumentError, EncodingError
         path
       end
 
-      # A page's output path under the destination, whatever the root is.
+      # A page's output path, under the destination's real path so a
+      # symlinked destination is the same output and another one is not.
       def output_path(page)
         dest = page.site.dest
-        page.destination(dest).delete_prefix(File.join(dest, ""))
+        relative = page.destination(dest).delete_prefix(File.join(dest, ""))
+        File.join(File.exist?(dest) ? File.realpath(dest) : dest, relative)
       end
 
       # A resolved include whose directive path is not the file read (a
