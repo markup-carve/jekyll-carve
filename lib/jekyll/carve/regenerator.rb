@@ -225,9 +225,7 @@ module Jekyll
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
         dir_map = (entry[LAYOUT_DIRS] ||= {})
-        site = reports.first[0][1].site
-        dirs = layout_dirs(site)
-        filter = Jekyll::EntryFilter.new(site)
+        dirs = layout_dirs(reports.first[0][1].site)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
           layouts[output] = layout_chain(page)
@@ -244,9 +242,7 @@ module Jekyll
           next if protected.include?(path)
 
           candidates = hops(path)
-          next if layouts.any? do |output, names|
-            names.any? && layout_hop?(candidates, names, dir_map[output] || dirs, filter)
-          end
+          next if layouts.any? { |output, names| names.any? && layout_hop?(candidates, names, dir_map[output] || dirs) }
 
           watch.delete(path)
         end
@@ -281,22 +277,20 @@ module Jekyll
       end
 
       # A file Jekyll would read as a requested layout: under a layouts
-      # directory, matching `**/*.*`, kept by the entry filter and named as
-      # `LayoutReader#layout_name` does, as written or at any hop of its
-      # symlinks. A same-named file elsewhere is no layout.
-      def layout_file?(path, layouts, dirs, filter = nil)
-        layout_hop?(hops(path), layouts, dirs, filter)
+      # directory, matching `**/*.*` and named as `LayoutReader#layout_name`
+      # does, as written or at any hop of its symlinks. A same-named file
+      # elsewhere is no layout. Exclusion is not checked: keeping a watch
+      # costs a rebuild at most, retiring a layout's leaves output stale.
+      def layout_file?(path, layouts, dirs)
+        layout_hop?(hops(path), layouts, dirs)
       end
 
-      def layout_hop?(candidates, layouts, dirs, filter = nil)
+      def layout_hop?(candidates, layouts, dirs)
         candidates.any? do |candidate|
           next false unless File.basename(candidate).b.match?(/\A[^.].*\./n)
 
           dirs.any? do |dir|
-            next false unless candidate.start_with?(dir)
-
-            entry = candidate.delete_prefix(dir)
-            layouts.include?(entry.split(".")[0..-2].join(".")) && (filter.nil? || filter.filter([entry]).any?)
+            candidate.start_with?(dir) && layouts.include?(candidate.delete_prefix(dir).split(".")[0..-2].join("."))
           end
         rescue ArgumentError, EncodingError
           false
@@ -312,7 +306,7 @@ module Jekyll
           current = link.start_with?("/") ? link : File.join(File.dirname(current), link)
           found << current
         end
-        found | found.map { |hop| resolve(hop) }
+        found | found.map { |hop| File.join(resolve(File.dirname(hop)), File.basename(hop)) } | [resolve(path)]
       rescue SystemCallError, ArgumentError, EncodingError
         [path, resolve(path)]
       end
