@@ -590,6 +590,23 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("pg2.html")).to be(true)
   end
 
+  it "keeps a layout watch through a later page edit and rebuilds once on restore" do
+    write("_layouts/plain.html", "<main>{{ content }}</main>\n")
+    write("later.crv", "---\nlayout: plain\n---\n\nfirst\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_layouts", "plain.html"))
+    build({}, incremental: true)
+    write("later.crv", "---\nlayout: plain\n---\n\nsecond\n")
+    touch_later("later.crv")
+    build({}, incremental: true)
+    write("_layouts/plain.html", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("later.html")).to include("class=\"back\"", "second")
+    age_output("later.html")
+    build({}, incremental: true)
+    expect(output_aged?("later.html")).to be(true)
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)

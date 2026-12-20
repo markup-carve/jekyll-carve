@@ -112,10 +112,10 @@ module Jekyll
     # and a dependency whose file is gone answers modified on every check. So
     # when a Carve page renders, an edge to a file that no longer exists is
     # turned into a watch under `carve_watch` (path to file state), which
-    # fires once when the file comes back. Edges to existing files are left alone:
-    # they never cause a rebuild on their own, and they may belong to Liquid,
-    # a layout, another plugin or another page generated from the same
-    # source. An include that did not resolve is watched the same way.
+    # fires when the file comes back or changes. Edges to existing files are
+    # left alone: they never cause a rebuild on their own, and they may belong
+    # to Liquid, a layout, another plugin or another page generated from the
+    # same source. An include that did not resolve is watched the same way.
     module IncludeEdges
       WATCH = "carve_watch"
 
@@ -132,18 +132,15 @@ module Jekyll
         return unless entry
 
         gone = entry["deps"].reject { |dep| File.exist?(dep) }
-        watch = (entry.delete(WATCH) || {}).reject { |path, _| File.exist?(path) }
         if stale?(key, entry)
           regenerator.add(key)
           entry = regenerator.metadata[key]
         end
         entry["deps"] -= gone
-        gone.each { |dep| watch[dep] = state(dep) }
-        entry[WATCH] = watch unless watch.empty?
+        gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
       end
 
       def record(regenerator, key, target)
-        refresh(regenerator, target) if regenerator.respond_to?(:metadata)
         regenerator.add_dependency(key, target)
       end
 
@@ -154,9 +151,9 @@ module Jekyll
         (entry[WATCH] ||= {})[target] = state(target)
       end
 
-      # A fragment no page renders is re-added only by a dependency walk that
-      # reaches it; one that was deleted and re-created would otherwise keep
-      # its old mtime and rebuild its includer once more.
+      # A file no page renders (a fragment, a layout) is re-added only by a
+      # dependency walk that reaches it; one that was deleted and re-created
+      # would otherwise keep its old mtime and rebuild its user once more.
       def refresh(regenerator, target)
         entry = regenerator.metadata[target]
         regenerator.add(target) if entry && entry["deps"].empty? && stale?(target, entry)
@@ -207,6 +204,20 @@ module Jekyll
 
       def clear_cache
         @carve_forgotten = nil
+        super
+      end
+
+      # Watches survive Jekyll's own reset of an edited page: what they watch
+      # does not exist, so no render can register it again.
+      def add(path)
+        watch = metadata.dig(path, IncludeEdges::WATCH)
+        result = super
+        metadata[path][IncludeEdges::WATCH] = watch if watch && metadata[path]
+        result
+      end
+
+      def add_dependency(path, dependency)
+        IncludeEdges.refresh(self, dependency) unless disabled?
         super
       end
 
