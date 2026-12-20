@@ -892,6 +892,34 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("shared.html")).to match(/class="back".*eff alone/m)
   end
 
+  it "keeps a watch on a missing layout behind a dangling layouts symlink" do
+    File.symlink(File.join(@dir, "src", "_later"), File.join(@dir, "src", "_layouts"))
+    write("_includes/g.crv", "gee\n\n{{ ../_later/plain3.crv }}\n")
+    write("dangling.crv", "---\nlayout: plain3\nrender_with_liquid: false\n---\n\n{{ _includes/g.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/g.crv", "gee alone\n")
+    touch_later("_includes/g.crv")
+    build({}, incremental: true)
+    write("_later/plain3.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("dangling.html")).to match(/class="back".*gee alone/m)
+  end
+
+  it "keeps the watches of skipped pages when the destination is reached through a symlink" do
+    write("_includes/h.crv", "aitch\n\n{{ later-h.crv }}\n")
+    write("desty.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/h.crv }}\n")
+    build({}, incremental: true)
+    File.symlink(File.join(@dir, "out"), File.join(@dir, "out-link"))
+    config = Jekyll.configuration(
+      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out-link"),
+      "quiet" => true, "carve" => { "includes" => true }
+    )
+    Jekyll::Site.new(config).process
+    write("_includes/later-h.crv", "later aitch\n")
+    build({}, incremental: true)
+    expect(output("desty.html")).to include("later aitch")
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")

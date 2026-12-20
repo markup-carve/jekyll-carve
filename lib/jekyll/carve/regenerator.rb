@@ -207,16 +207,16 @@ module Jekyll
       # After every page rendered, so the order of pages generated from one
       # source does not matter: retire each watch a page's previous render
       # reported that no page of the source reports any more. `live` maps
-      # each Carve page's key to its pages' output paths in this build; a
-      # watch inside one of `layouts` is never retired, as Jekyll cannot
-      # register a missing layout.
+      # each Carve page's key to its pages' output paths in this build, and
+      # `layouts` to the layout names they request: a watch on a file named
+      # like one is never retired, as Jekyll cannot register a missing layout.
       def reconcile(regenerator, live, layouts)
         reports = regenerator.carve_reports.group_by { |(key, _), _| key }
         (live.keys | reports.keys).each do |key|
           entry = regenerator.metadata[key]
           next unless entry && (entry.key?(OWNERS) || reports.key?(key))
 
-          retire(entry, reports.fetch(key, []), live.fetch(key, Set.new), layouts)
+          retire(entry, reports.fetch(key, []), live.fetch(key, Set.new), layouts.fetch(key, Set.new))
         end
         regenerator.carve_reports.clear
       end
@@ -228,7 +228,7 @@ module Jekyll
         gone = owners.keys.reject { |output| live.include?(output) }
         dropped = gone.flat_map { |output| owners.delete(output) }
         reports.each do |(_, page), reported|
-          output = page.destination(page.site.dest)
+          output = output_path(page)
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           dropped.concat(previous - owners[output])
@@ -238,21 +238,16 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         dropped.each do |path|
-          watch.delete(path) unless still.include?(path) || kept.include?(path) || in_layouts?(path, layouts)
+          next if still.include?(path) || kept.include?(path) || layouts.include?(File.basename(path, ".*"))
+
+          watch.delete(path)
         end
       end
 
-      # Lexically or through a symlink: the nearest existing ancestor of
-      # `path` is resolved.
-      def in_layouts?(path, layouts)
-        return true if layouts.any? { |dir| path.start_with?(dir) }
-
-        base = Pathname.new(path)
-        base = base.dirname until base.exist? || base.root?
-        real = File.join(base.realpath.to_s, Pathname.new(path).relative_path_from(base).to_s)
-        layouts.any? { |dir| real.start_with?(dir) }
-      rescue SystemCallError
-        false
+      # A page's output path under the destination, whatever the root is.
+      def output_path(page)
+        dest = page.site.dest
+        page.destination(dest).delete_prefix(File.join(dest, ""))
       end
 
       # A resolved include whose directive path is not the file read (a

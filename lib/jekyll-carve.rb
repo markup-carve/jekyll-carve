@@ -154,18 +154,26 @@ module Jekyll
         return if !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
 
         live = Hash.new { |hash, key| hash[key] = Set.new }
+        layouts = Hash.new { |hash, key| hash[key] = Set.new }
         (site.pages + site.documents).each do |page|
           key = page.respond_to?(:destination) && include_edges_key(page)
-          live[key] << page.destination(site.dest) if key
+          next unless key
+
+          live[key] << Jekyll::Carve::IncludeEdges.output_path(page)
+          layouts[key].merge(layout_chain(site, page.data["layout"]))
         end
-        Jekyll::Carve::IncludeEdges.reconcile(regenerator, live, layout_dirs(site))
+        Jekyll::Carve::IncludeEdges.reconcile(regenerator, live, layouts)
       end
 
-      def layout_dirs(site)
-        dir = site.in_source_dir(site.config["layouts_dir"].to_s)
-        dirs = [File.join(dir, "")]
-        dirs << File.join(File.realpath(dir), "") if File.exist?(dir)
-        dirs
+      # The layout names a page requests, its own and each one's parent,
+      # down to the first that is missing.
+      def layout_chain(site, name)
+        names = []
+        while name.is_a?(String) && !names.include?(name)
+          names << name
+          name = site.layouts[name]&.data&.fetch("layout", nil)
+        end
+        names
       end
 
       # The containment root configured under `carve.include_root`, or nil when
