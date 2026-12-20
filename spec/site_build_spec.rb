@@ -27,14 +27,16 @@ RSpec.describe "Carve includes in a site build" do
     File.read(File.join(@dir, "out", relative))
   end
 
-  def build(carve, incremental: false)
+  def build(carve, incremental: false, extra: {})
     config = Jekyll.configuration(
-      "incremental" => incremental,
-      "source" => File.join(@dir, "src"),
-      "destination" => File.join(@dir, "out"),
-      "quiet" => true,
-      "collections" => { "notes" => { "output" => true } },
-      "carve" => { "includes" => true }.merge(carve)
+      {
+        "incremental" => incremental,
+        "source" => File.join(@dir, "src"),
+        "destination" => File.join(@dir, "out"),
+        "quiet" => true,
+        "collections" => { "notes" => { "output" => true } },
+        "carve" => { "includes" => true }.merge(carve)
+      }.merge(extra)
     )
     Jekyll::Site.new(config).process
   end
@@ -969,6 +971,36 @@ RSpec.describe "Carve includes in a site build" do
     expect(Jekyll::Carve::IncludeEdges.layout_file?(hop, ["default"], dirs)).to be(true)
     plain = File.join(@dir, "src", "_layouts", "default.d", "item")
     expect(Jekyll::Carve::IncludeEdges.layout_file?(plain, ["default"], dirs)).to be(false)
+  end
+
+  it "treats a dropped include symlink to a layout path that is not valid UTF-8 as no layout" do
+    site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
+    dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
+    link = File.join(@dir, "src", "_includes", "bad.crv")
+    File.symlink("../_layouts/bad-\xFF.crv".b, link)
+    expect(Jekyll::Carve::IncludeEdges.layout_file?(link, ["bad"], dirs)).to be(false)
+  end
+
+  it "retires a dropped include watch through a layout file the site excludes" do
+    write("_layouts/default.html", "<main>{{ content }}</main>\n")
+    write("_store/one.crv", "one\n")
+    write("_store/two.crv", "two\n")
+    layout = File.join(@dir, "src", "_layouts", "default.crv")
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), layout)
+    File.symlink(layout, File.join(@dir, "src", "_includes", "excl.crv"))
+    write("_includes/frag.crv", "frag\n\n{{ excl.crv }}\n")
+    write("_notes/pg.crv", "---\nlayout: default\nrender_with_liquid: false\n---\n\n{{ ../_includes/frag.crv }}\n")
+    build({}, incremental: true, extra: { "exclude" => ["default.crv"] })
+    write("_includes/frag.crv", "frag alone\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true, extra: { "exclude" => ["default.crv"] })
+    page = File.join(@dir, "out", "notes", "pg.html")
+    aged = File.mtime(page) - 60
+    File.utime(aged, aged, page)
+    File.delete(layout)
+    File.symlink(File.join(@dir, "src", "_store", "two.crv"), layout)
+    build({}, incremental: true, extra: { "exclude" => ["default.crv"] })
+    expect(File.mtime(page)).to eq(aged)
   end
 
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
