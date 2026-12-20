@@ -120,14 +120,17 @@ module Jekyll
     # source. An include that did not resolve is watched the same way. Jekyll
     # resets all of it when the page file itself changes.
     #
-    # Each page (by URL) keeps the include paths its latest render reported
-    # under `carve_owners`; a watch its earlier render reported and no page of
-    # the source reports any more is retired after the render.
+    # Each page (by URL) keeps the watched include paths its latest render
+    # reported under `carve_owners`; once every page of the build rendered, a
+    # watch no page of the source reports any more is retired. Watches made
+    # here for gone edges (`carve_kept`) are never retired: the edge may also
+    # be a layout Jekyll cannot register again.
     module IncludeEdges
       WATCH = "carve_watch"
       TARGETS = "carve_targets"
       GUESSED = "carve_guessed"
       OWNERS = "carve_owners"
+      KEPT = "carve_kept"
 
       module_function
 
@@ -164,6 +167,7 @@ module Jekyll
           entry[GUESSED] = guessed - gone if entry.key?(GUESSED)
         end
         gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
+        entry[KEPT] = (entry[KEPT] || []) | gone unless gone.empty?
         entry[TARGETS] ||= []
       end
 
@@ -194,23 +198,26 @@ module Jekyll
         regenerator.carve_reports[[key, owner]]&.add(target)
       end
 
-      # After `owner` rendered: retire each watch its previous render reported
-      # that neither this render nor another page of the same source reports.
-      # Only reported watches are owned: a watch `forget` made for a gone
-      # edge may also stand for a layout Jekyll cannot register again.
-      # Once per render: Jekyll fires the hook twice for a collection named
-      # `pages` or `documents`.
-      def reconcile(regenerator, key, owner)
-        entry = regenerator.metadata[key]
-        reported = regenerator.carve_reports.delete([key, owner])
-        return unless entry && owner && reported
+      # After every page rendered, so the order of pages generated from one
+      # source does not matter: retire each watch a page's previous render
+      # reported that no page of the source reports any more.
+      def reconcile(regenerator)
+        regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
+          entry = regenerator.metadata[key]
+          next unless entry
 
-        watch = entry[WATCH].is_a?(Hash) ? entry[WATCH] : {}
-        owners = (entry[OWNERS] ||= {})
-        dropped = Array(owners[owner]) - reported.to_a
-        owners[owner] = reported.select { |path| watch.key?(path) }
-        still = owners.values.flatten
-        dropped.each { |path| watch.delete(path) unless still.include?(path) }
+          watch = entry[WATCH].is_a?(Hash) ? entry[WATCH] : {}
+          kept = entry[KEPT] || []
+          owners = (entry[OWNERS] ||= {})
+          dropped = reports.flat_map do |(_, owner), reported|
+            previous = Array(owners[owner])
+            owners[owner] = reported.select { |path| watch.key?(path) && !kept.include?(path) }
+            previous - owners[owner]
+          end
+          still = owners.values.flatten
+          dropped.each { |path| watch.delete(path) unless still.include?(path) }
+        end
+        regenerator.carve_reports.clear
       end
 
       # A file no page renders (a fragment, a layout) is re-added only by a

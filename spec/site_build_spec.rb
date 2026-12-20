@@ -694,6 +694,58 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("both.html")).to match(/class="back".*bee alone/m)
   end
 
+  it "keeps a watch on a deleted .crv layout once a later nested edit drops it as an include" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("_includes/b.crv", "bee\n\n{{ ../_layouts/plain.crv }}\n")
+    write("later.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_includes/b.crv", "bee alone\n")
+    touch_later("_includes/b.crv")
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("later.html")).to match(/class="back".*bee alone/m)
+  end
+
+  it "keeps a symlink watch that moved between pages generated from one source" do
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
+    write("_includes/one.crv", "one\n\n{{ link.crv }}\n")
+    write("_includes/two.crv", "two\n")
+    write("moved.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    generator = Class.new(Jekyll::Generator) do
+      def generate(site)
+        original = site.pages.find { |page| page.name == "moved.crv" }
+        site.pages.delete(original)
+        %w[one two].each do |part|
+          page = Jekyll::Page.new(site, site.source, "", "moved.crv")
+          page.data["part"] = part
+          page.data["permalink"] = "/#{part}.html"
+          site.pages << page
+        end
+      end
+    end
+    begin
+      build({}, incremental: true)
+      write("_store/first.crv", "first body\n")
+      write("_includes/one.crv", "one\n")
+      write("_includes/two.crv", "two\n\n{{ link.crv }}\n")
+      touch_later("_includes/one.crv")
+      touch_later("_includes/two.crv")
+      build({}, incremental: true)
+      expect(output("two.html")).to include("first body")
+      write("_store/second.crv", "second body\n")
+      link = File.join(@dir, "src", "_includes", "link.crv")
+      File.delete(link)
+      File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+      build({}, incremental: true)
+      expect(output("two.html")).to include("second body")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")

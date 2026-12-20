@@ -137,18 +137,15 @@ module Jekyll
         regenerator_key(document) if matches(document.extname)
       end
 
-      # Before a Carve page renders, open its report; after, retire the
-      # watches its render dropped.
-      def reconcile_include_edges(document, phase)
+      # Before a Carve page renders, open the report of the includes it reads
+      # (see Jekyll::Carve::IncludeEdges.reconcile).
+      def open_include_report(document)
         regenerator = document.site&.regenerator
         key = include_edges_key(document)
-        return if key.nil? || !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
+        owner = include_owner(document)
+        return if key.nil? || owner.nil? || !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
 
-        if phase == :start
-          regenerator.carve_reports[[key, include_owner(document)]] = Set.new
-        else
-          Jekyll::Carve::IncludeEdges.reconcile(regenerator, key, include_owner(document))
-        end
+        regenerator.carve_reports[[key, owner]] = Set.new
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -772,15 +769,12 @@ end
 Jekyll::Hooks.register %i[pages documents], :pre_render do |document|
   Jekyll::Carve::Rendering.with(document)
   Array(document.site&.converters).each do |converter|
-    converter.reconcile_include_edges(document, :start) if converter.is_a?(Jekyll::Carve::Converter)
+    converter.open_include_report(document) if converter.is_a?(Jekyll::Carve::Converter)
   end
 end
 
-Jekyll::Hooks.register %i[pages documents], :post_render do |document|
+Jekyll::Hooks.register %i[pages documents], :post_render do |_document|
   Jekyll::Carve::Rendering.clear
-  Array(document.site&.converters).each do |converter|
-    converter.reconcile_include_edges(document, :finish) if converter.is_a?(Jekyll::Carve::Converter)
-  end
 end
 
 # Resolve the symbol map once per build rather than once per process.
@@ -804,6 +798,8 @@ end
 # `carve.lint: strict` fails here, after every page was linted and before any
 # output is written.
 Jekyll::Hooks.register :site, :post_render do |site|
+  regenerator = site.regenerator
+  Jekyll::Carve::IncludeEdges.reconcile(regenerator) if regenerator.respond_to?(:carve_reports) && !regenerator.disabled?
   Array(site.converters).each do |converter|
     converter.check_lint! if converter.is_a?(Jekyll::Carve::Converter)
   end
