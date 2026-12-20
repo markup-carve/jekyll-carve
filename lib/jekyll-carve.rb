@@ -137,13 +137,18 @@ module Jekyll
         regenerator_key(document) if matches(document.extname)
       end
 
-      # After a Carve page rendered, retire the watches its render dropped.
-      def reconcile_include_edges(document)
+      # Before a Carve page renders, open its report; after, retire the
+      # watches its render dropped.
+      def reconcile_include_edges(document, phase)
         regenerator = document.site&.regenerator
         key = include_edges_key(document)
         return if key.nil? || !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
 
-        Jekyll::Carve::IncludeEdges.reconcile(regenerator, key, include_owner(document))
+        if phase == :start
+          regenerator.carve_reports[[key, include_owner(document)]] = Set.new
+        else
+          Jekyll::Carve::IncludeEdges.reconcile(regenerator, key, include_owner(document))
+        end
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -532,6 +537,8 @@ module Jekyll
         Array(result[:dependencies]).each do |dependency|
           if dependency[:read] && dependency[:file]
             register_dependency(document, File.join(root, dependency[:file].to_s))
+            # A symlink resolves elsewhere; its own watch is still reported.
+            report_include(document, lexical_target(root, dependency))
           else
             watch_unresolved_include(document, root, dependency)
           end
@@ -549,13 +556,26 @@ module Jekyll
       # stays part of the path as it is for the engine.
       def watch_unresolved_include(document, root, dependency)
         regenerator = document.site&.regenerator
-        return unless regenerator.respond_to?(:metadata) && dependency[:path] && dependency[:from]
+        target = lexical_target(root, dependency)
+        return unless regenerator.respond_to?(:metadata) && target
+
+        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target, include_owner(document))
+      end
+
+      # The directive's path inside the root, symlinks not followed, or nil.
+      def lexical_target(root, dependency)
+        return nil unless dependency[:path] && dependency[:from]
 
         base = Pathname.new(root.to_s).cleanpath
         target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
-        return unless target.start_with?(File.join(base.to_s, ""))
+        target if target.start_with?(File.join(base.to_s, ""))
+      end
 
-        Jekyll::Carve::IncludeEdges.watch(regenerator, regenerator_key(document), target, include_owner(document))
+      def report_include(document, target)
+        regenerator = document.site&.regenerator
+        return unless target && regenerator.respond_to?(:carve_reports)
+
+        Jekyll::Carve::IncludeEdges.report(regenerator, regenerator_key(document), include_owner(document), target)
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
@@ -751,12 +771,15 @@ end
 
 Jekyll::Hooks.register %i[pages documents], :pre_render do |document|
   Jekyll::Carve::Rendering.with(document)
+  Array(document.site&.converters).each do |converter|
+    converter.reconcile_include_edges(document, :start) if converter.is_a?(Jekyll::Carve::Converter)
+  end
 end
 
 Jekyll::Hooks.register %i[pages documents], :post_render do |document|
   Jekyll::Carve::Rendering.clear
   Array(document.site&.converters).each do |converter|
-    converter.reconcile_include_edges(document) if converter.is_a?(Jekyll::Carve::Converter)
+    converter.reconcile_include_edges(document, :finish) if converter.is_a?(Jekyll::Carve::Converter)
   end
 end
 

@@ -191,22 +191,26 @@ module Jekyll
       def report(regenerator, key, owner, target)
         return unless owner && regenerator.respond_to?(:carve_reports)
 
-        (regenerator.carve_reports[[key, owner]] ||= Set.new) << target
+        regenerator.carve_reports[[key, owner]]&.add(target)
       end
 
       # After `owner` rendered: retire each watch its previous render reported
       # that neither this render nor another page of the same source reports.
+      # Only reported watches are owned: a watch `forget` made for a gone
+      # edge may also stand for a layout Jekyll cannot register again.
+      # Once per render: Jekyll fires the hook twice for a collection named
+      # `pages` or `documents`.
       def reconcile(regenerator, key, owner)
         entry = regenerator.metadata[key]
-        reported = regenerator.carve_reports.delete([key, owner]).to_a
-        return unless entry && owner
+        reported = regenerator.carve_reports.delete([key, owner])
+        return unless entry && owner && reported
 
+        watch = entry[WATCH].is_a?(Hash) ? entry[WATCH] : {}
         owners = (entry[OWNERS] ||= {})
-        dropped = Array(owners[owner]) - reported
-        owners[owner] = reported
+        dropped = Array(owners[owner]) - reported.to_a
+        owners[owner] = reported.select { |path| watch.key?(path) }
         still = owners.values.flatten
-        watch = entry[WATCH]
-        dropped.each { |path| watch.delete(path) unless still.include?(path) } if watch.is_a?(Hash)
+        dropped.each { |path| watch.delete(path) unless still.include?(path) }
       end
 
       # A file no page renders (a fragment, a layout) is re-added only by a

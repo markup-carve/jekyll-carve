@@ -680,20 +680,47 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("nested.html")).to be(true)
   end
 
-  it "stops watching an include a nested edit dropped in the build that deleted it" do
-    write("nestdel.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
-    write("_includes/b.crv", "bee\n\n{{ leaf.crv }}\n")
-    write("_includes/leaf.crv", "leaf\n")
+  it "keeps a watch on a .crv layout a nested edit dropped as an include in the build that deleted it" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("_includes/b.crv", "bee\n\n{{ ../_layouts/plain.crv }}\n")
+    write("both.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
     build({}, incremental: true)
     write("_includes/b.crv", "bee alone\n")
     touch_later("_includes/b.crv")
-    File.delete(File.join(@dir, "src", "_includes", "leaf.crv"))
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
     build({}, incremental: true)
-    expect(output("nestdel.html")).to include("bee alone")
-    write("_includes/leaf.crv", "leaf back\n")
-    age_output("nestdel.html")
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
     build({}, incremental: true)
-    expect(output_aged?("nestdel.html")).to be(true)
+    expect(output("both.html")).to match(/class="back".*bee alone/m)
+  end
+
+  it "keeps watching a repaired symlink include once it resolves" do
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
+    write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")
+    build({}, incremental: true)
+    write("_store/first.crv", "first body\n")
+    build({}, incremental: true)
+    expect(output("linked.html")).to include("first body")
+    write("_store/second.crv", "second body\n")
+    link = File.join(@dir, "src", "_includes", "link.crv")
+    File.delete(link)
+    File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+    build({}, incremental: true)
+    expect(output("linked.html")).to include("second body")
+  end
+
+  it "rebuilds a document of a collection named documents once its missing include appears" do
+    write("_documents/doc.crv", "---\nrender_with_liquid: false\n---\n\n{{ ../_includes/late.crv }}\n")
+    config = lambda do
+      Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+        "quiet" => true, "collections" => { "documents" => { "output" => true } }, "carve" => { "includes" => true }
+      )
+    end
+    Jekyll::Site.new(config.call).process
+    write("_includes/late.crv", "late body\n")
+    Jekyll::Site.new(config.call).process
+    expect(output("documents/doc.html")).to include("late body")
   end
 
   it "keeps a watch another page from the same source still reports" do
