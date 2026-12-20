@@ -1528,19 +1528,16 @@ RSpec.describe "Carve includes in a site build" do
     expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
   end
 
-  it "retires a dropped include watch through a symlinked subdirectory of the layouts directory" do
-    write("_layouts/default.html", "<main>{{ content }}</main>\n")
-    write("_x/one.crv", "one body\n")
-    write("_x/two.crv", "two body\n")
+  it "keeps a dropped include watch through a symlinked layouts subdirectory a real one can replace" do
+    write("_store/default.crv", "<main>{{ content }}</main>\n")
     src_link("_layouts/parts", File.join(@dir, "src", "_store"))
-    src_link("_store/default.crv", File.join(@dir, "src", "_x", "one.crv"))
     src_link("_includes/x.crv", File.join(@dir, "src", "_layouts", "parts", "default.crv"))
-    aged = drop_and_age_in("x.crv", "parts/default", {})
-    relink("_store/default.crv", File.join(@dir, "src", "_x", "two.crv"))
+    drop_and_age_in("x.crv", "parts/default", {})
+    File.delete(File.join(@dir, "src", "_layouts", "parts"))
+    write("_layouts/parts/default.crv", "<main class=\"back\">{{ content }}</main>\n")
     build({}, incremental: true)
-    expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
   end
-
   it "retires a dropped include watch through a hidden subdirectory of the layouts directory" do
     write("_layouts/default.html", "<main>{{ content }}</main>\n")
     write("_x/one.crv", "one body\n")
@@ -1567,25 +1564,48 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
   end
 
-  it "retires a dropped include watch through a layout symlink safe mode refuses" do
-    write("_layouts/default.html", "<main>{{ content }}</main>\n")
-    File.write(File.join(@dir, "one.crv"), "one body\n")
-    File.write(File.join(@dir, "two.crv"), "two body\n")
+  it "keeps a dropped include watch through a layout symlink safe mode refuses until it points inside" do
+    File.write(File.join(@dir, "one.crv"), "<main>{{ content }}</main>\n")
+    write("_store/two.crv", "<main class=\"back\">{{ content }}</main>\n")
     src_link("_layouts/default.crv", File.join(@dir, "one.crv"))
     src_link("_includes/out.crv", File.join(@dir, "src", "_layouts", "default.crv"))
     extra = { "safe" => true }
-    aged = drop_and_age_in("out.crv", "default", extra)
-    relink("_layouts/default.crv", File.join(@dir, "two.crv"))
+    drop_and_age_in("out.crv", "default", extra)
+    relink("_layouts/default.crv", File.join(@dir, "src", "_store", "two.crv"))
     build({}, incremental: true, extra: extra)
-    expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
   end
 
+  it "filters a skipped output's layout with the exclude list of its own build" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_a"))
+    File.symlink(File.join(@dir, "src", "_a", "default.crv"), File.join(@dir, "src", "_includes", "lay-a.crv"))
+    write("_includes/q.crv", "queue\n\n{{ lay-a.crv }}\n")
+    write("twodest.crv", "---\nlayout: default\nrender_with_liquid: false\n---\n\n{{ _includes/q.crv }}\n")
+    build_in = lambda do |side, exclude|
+      config = Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out-#{side}"),
+        "layouts_dir" => "_a", "exclude" => exclude, "quiet" => true, "carve" => { "includes" => true }
+      )
+      Jekyll::Site.new(config).process
+    end
+    build_in.call("a", [])
+    build_in.call("b", ["default.crv"])
+    write("_includes/q.crv", "queue alone\n")
+    touch_later("_includes/q.crv")
+    build_in.call("a", [])
+    touch_later("_includes/q.crv")
+    build_in.call("b", ["default.crv"])
+    write("_a/default.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build_in.call("a", [])
+    expect(File.read(File.join(@dir, "out-a", "twodest.html"))).to match(/class="back".*queue alone/m)
+  end
   it "counts a layout hop as read when Jekyll's entry filter raises" do
     write("_layouts/default.crv", "<main>{{ content }}</main>\n")
     site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"), "quiet" => true))
-    dirs = Jekyll::Carve::IncludeEdges.layout_dirs(site)
+    edges = Jekyll::Carve::IncludeEdges
+    rules = edges.layout_filter(site)
     allow_any_instance_of(Jekyll::EntryFilter).to receive(:excluded?).and_raise(Errno::EACCES)
     layout = File.join(@dir, "src", "_layouts", "default.crv")
-    expect(Jekyll::Carve::IncludeEdges.layout_file?(layout, ["default"], dirs, site)).to be(true)
+    expect(edges.layout_file?(layout, ["default"], edges.layout_dirs(site), rules)).to be(true)
   end
 end
