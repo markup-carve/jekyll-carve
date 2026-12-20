@@ -193,9 +193,15 @@ module Jekyll
         File.exist?(path) && !entry["mtime"].eql?(File.mtime(path))
       end
 
-      # Readability too: a chmod repairs a target without touching its mtime.
+      # The path itself (a symlink is not followed) and what it leads to, plus
+      # readability: a chmod or a re-pointed link repairs a target without
+      # touching the mtime of the other.
       def state(path)
-        File.exist?(path) ? [File.mtime(path), File.readable?(path)] : nil
+        link = File.lstat(path)
+        target = File.exist?(path) ? File.stat(path) : nil
+        [link.mtime, link.ino, target&.mtime, target&.ino, File.readable?(path)]
+      rescue SystemCallError
+        nil
       end
 
       def unresolved_changed?(entry)
@@ -215,9 +221,19 @@ module Jekyll
         result
       end
 
+      # A build that failed before its metadata was written (`jekyll serve`
+      # keeps this object) gets back the entries it reset, so the pages it
+      # did not write stay pending.
       def clear_cache
-        super
+        Array(@carve_snapshot).each { |key, entry| metadata[key] = entry }
+        @carve_snapshot = nil
         @carve_forgotten = nil
+        super
+      end
+
+      def write_metadata
+        @carve_snapshot = nil
+        super
       end
 
       private
@@ -228,8 +244,17 @@ module Jekyll
 
         forgotten[document] = true
         Array(site.converters).each do |converter|
-          converter.forget_include_edges(document) if converter.is_a?(Jekyll::Carve::Converter)
+          next unless converter.is_a?(Jekyll::Carve::Converter)
+
+          converter.forget_include_edges(document) { |key| snapshot(key) }
         end
+      end
+
+      def snapshot(key)
+        @carve_snapshot ||= {}
+        return if @carve_snapshot.key?(key) || !metadata.key?(key)
+
+        @carve_snapshot[key] = Marshal.load(Marshal.dump(metadata[key]))
       end
 
       def existing_file_modified?(path)

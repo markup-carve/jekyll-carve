@@ -335,13 +335,15 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("perm.html")).to include("fragment body")
   end
 
-  it "does not watch an include that a symlink leads outside the root" do
+  it "settles after a change behind a symlink that leads outside the root" do
     outside = File.join(@dir, "elsewhere")
     FileUtils.mkdir_p(outside)
     File.symlink(outside, File.join(@dir, "src", "link"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ link/gone.crv }}\n")
     build({}, incremental: true)
     File.write(File.join(outside, "gone.crv"), "outside\n")
+    build({}, incremental: true)
+    expect(output("linked.html")).to include("{{ link/gone.crv }}")
     age_output("linked.html")
     build({}, incremental: true)
     expect(output_aged?("linked.html")).to be(true)
@@ -415,12 +417,14 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("lp.html")).to be(true)
   end
 
-  it "does not watch an include behind a dangling symlink that leaves the root" do
+  it "settles after a target appears behind a dangling symlink that leaves the root" do
     File.symlink(File.join(@dir, "nowhere"), File.join(@dir, "src", "_dangling"))
     write("dang.crv", "---\nrender_with_liquid: false\n---\n\n{{ _dangling/x.crv }}\n")
     build({}, incremental: true)
     FileUtils.mkdir_p(File.join(@dir, "nowhere"))
     File.write(File.join(@dir, "nowhere", "x.crv"), "outside\n")
+    build({}, incremental: true)
+    expect(output("dang.html")).to include("{{ _dangling/x.crv }}")
     age_output("dang.html")
     build({}, incremental: true)
     expect(output_aged?("dang.html")).to be(true)
@@ -459,6 +463,36 @@ RSpec.describe "Carve includes in a site build" do
     write("_store/real.crv", "real again\n")
     build({}, incremental: true)
     expect(output("aliased.html")).to include("real again")
+  end
+
+  it "rebuilds a page once a symlink that left the root is repaired" do
+    outside = File.join(@dir, "far.crv")
+    File.write(outside, "far body\n")
+    write("rep.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    fragment = File.join(@dir, "src", "_includes", "frag.crv")
+    File.delete(fragment)
+    File.symlink(outside, fragment)
+    build({}, incremental: true)
+    expect(output("rep.html")).to include("{{ _includes/frag.crv }}")
+    File.delete(fragment)
+    write("_includes/frag.crv", "fragment local\n")
+    build({}, incremental: true)
+    expect(output("rep.html")).to include("fragment local")
+  end
+
+  it "keeps a page pending after a strict lint failure under a kept regenerator" do
+    write("strict.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    config = Jekyll.configuration(
+      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+      "quiet" => true, "carve" => { "includes" => true, "lint" => "strict" }
+    )
+    site = Jekyll::Site.new(config)
+    site.process
+    expect(output("strict.html")).to include("fragment body")
+    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
+    expect { site.process }.to raise_error(Jekyll::Errors::FatalException)
+    expect { site.process }.to raise_error(Jekyll::Errors::FatalException)
   end
 
   it "leaves a missing tilde include literal" do

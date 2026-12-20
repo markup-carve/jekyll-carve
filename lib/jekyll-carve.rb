@@ -141,7 +141,10 @@ module Jekyll
         return unless matches(document.extname) && regenerator.respond_to?(:metadata)
 
         key = regenerator_key(document)
-        Jekyll::Carve::IncludeEdges.forget(regenerator, key) if key
+        return unless key
+
+        yield key if block_given?
+        Jekyll::Carve::IncludeEdges.forget(regenerator, key)
       end
 
       # The containment root configured under `carve.include_root`, or nil when
@@ -540,8 +543,10 @@ module Jekyll
       # changed (a directory, unreadable or non-text target is watched too).
       #
       # The engine reports the directive as written, relative to the file that
-      # holds it. A target outside the root is not watched: containment would
-      # refuse it anyway. Pathname, not File.expand_path, so a leading `~`
+      # holds it. A path outside the root is not watched: containment would
+      # refuse it anyway. One inside it is watched even when a symlink leads
+      # out, so repairing the link rebuilds the page; a change out there costs
+      # one rebuild at most. Pathname, not File.expand_path, so a leading `~`
       # stays part of the path as it is for the engine.
       def watch_unresolved_include(document, root, dependency)
         regenerator = document.site&.regenerator
@@ -549,30 +554,9 @@ module Jekyll
 
         base = Pathname.new(root.to_s).cleanpath
         target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
-        return unless contained?(target, base.to_s)
+        return unless target.start_with?(File.join(base.to_s, ""))
 
         Jekyll::Carve::IncludeEdges.watch_unresolved(regenerator, regenerator_key(document), target)
-      end
-
-      # Whether a target lies inside the root once symlinks are resolved, for
-      # the deepest existing ancestor when the target itself is absent.
-      # A dangling symlink is followed to where it points.
-      def contained?(target, root, depth = 0)
-        return false if depth > 40
-
-        path = Pathname.new(target)
-        rest = []
-        until path.exist? || path.root?
-          if path.symlink?
-            pointed = File.expand_path(File.readlink(path), path.dirname.to_s)
-            return contained?(File.join(pointed, *rest), root, depth + 1)
-          end
-          rest.unshift(path.basename.to_s)
-          path = path.dirname
-        end
-        File.join(path.realpath.to_s, *rest).start_with?(File.join(File.realpath(root), ""))
-      rescue SystemCallError, ArgumentError
-        false
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
