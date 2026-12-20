@@ -14,14 +14,49 @@ module Jekyll
         @selection = LayoutSelection.new(site, site.layouts)
         @changed = Set.new
         @covered = Set.new
+        @paths = {}
+        @tracked = {}
+        @upstream = {}
+        @checked = Set.new
         site.pages.each { |page| collect(site.in_source_dir(page.relative_path), page) }
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
+        @tracked.each do |key, pairs|
+          pairs.each do |snapshot, _|
+            snapshot.fetch("upstream", {}).each do |source, prior|
+              next if prior == paths(source)
+
+              @changed.add(key)
+              @stale.add(key)
+            end
+          end
+        end
         propagate(@changed.to_a)
       end
 
+      def paths(key)
+        @paths.fetch(key, []).sort
+      end
+
+      def after_render
+        @checked.clear
+        @selection = LayoutSelection.new(@site, @site.layouts)
+      end
+
       def stale?(key)
+        return true if @stale.include?(key)
+
+        pending = @upstream.fetch(key, []).dup
+        until pending.empty?
+          source = pending.pop
+          next unless @checked.add?(source)
+
+          @tracked[source]&.each do |snapshot, document|
+            changed(source) if selection_changed?(snapshot, document)
+          end
+          pending.concat(@upstream.fetch(source, []))
+        end
         @stale.include?(key)
       end
 
@@ -37,28 +72,34 @@ module Jekyll
 
       def collect(key, document)
         outputs = @site.regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
-        return unless outputs
+        return unless outputs || document.extname == ".crv"
 
         # Do not memoize another document's destination before its hooks.
         copy = document.clone(freeze: false)
+        copy.instance_variable_set(:@renderer, nil)
+        copy.instance_variable_set(:@destination, nil)
         return if copy.is_a?(Document) && !copy.write?
 
-        snapshot = outputs[IncludeEdges.output_path(copy)]
+        path = IncludeEdges.output_path(copy)
+        (@paths[key] ||= []) << path
+        snapshot = outputs&.fetch(path, nil)
         unless snapshot && snapshot["destination"] == @destination
           @changed.add(key)
           return
         end
 
         @covered.add(key)
+        (@tracked[key] ||= []) << [snapshot, document]
         register(key, snapshot["includes"])
         register(key, snapshot["layout_files"])
         register(key, snapshot.fetch("indirect", {}))
-        @changed.add(key) if selection_changed?(snapshot, copy)
+        @changed.add(key) if selection_changed?(snapshot, document)
       end
 
       def register(key, observations)
         observations.each do |path, state|
           (@consumers[path] ||= []) << key
+          (@upstream[key] ||= []) << path
           @changed.add(key) unless @site.carve_file_state(path).eql?(state)
         end
       end

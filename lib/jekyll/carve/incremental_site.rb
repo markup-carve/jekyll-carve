@@ -43,8 +43,11 @@ module Jekyll
         @carve_document.render_with_liquid?
       end
 
-      def carve_include_choice(name, path)
-        carve_layout_report(@carve_document).include_choice(name, path, self) if @carve_key
+      def carve_include_choice(name, path, states = nil)
+        return unless @carve_key
+
+        states ||= LayoutReport.candidates(self, name, path).to_h { |candidate| [candidate, IncludeEdges.state(candidate)] }
+        carve_layout_report(@carve_document).include_choice(name, path, states)
       end
 
       def carve_inclusion(path, partial, seen = nil)
@@ -65,10 +68,9 @@ module Jekyll
       def carve_dependency(key, path)
         return unless @carve_external && key
 
-        path = path.to_path if path.respond_to?(:to_path)
-        return unless path.is_a?(String)
-
-        key = key.to_path if key.respond_to?(:to_path)
+        path = @carve_external.normalize(path)
+        key = @carve_external.normalize(key)
+        return unless key && path
         if @carve_keys&.include?(key)
           carve_layout_report(@carve_document).dependency(path)
         else
@@ -134,6 +136,7 @@ module Jekyll
         end
         super
       ensure
+        @carve_graph&.after_render if document.output
         @carve_other_document = @carve_keys = nil
         @carve_document = @carve_initial = @carve_requested = @carve_key = nil
       end

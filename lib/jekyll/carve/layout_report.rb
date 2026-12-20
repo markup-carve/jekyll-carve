@@ -79,6 +79,23 @@ module Jekyll
         @writable = Set.new
         @edges = {}
         @known = {}
+        @metadata_keys = {}
+      end
+
+      def normalize(path)
+        key = path.respond_to?(:to_path) ? path.to_path : path
+        return unless key.is_a?(String)
+
+        @metadata_keys[key] = path unless path.is_a?(String)
+        key
+      end
+
+      def coverage(paths)
+        graph = @regenerator.site.carve_graph
+        paths.each_with_object({}) do |path, known|
+          current = graph.paths(path)
+          known[path] = current if !current.empty? || @active.key?(path)
+        end
       end
 
       def register(source, target, probe:)
@@ -122,13 +139,12 @@ module Jekyll
         return registered | @active[key].keys if @active.key?(key)
 
         # A skipped dependency registered its own edges in an earlier build.
-        entry = @regenerator.metadata[key]
+        entry = @regenerator.metadata[@metadata_keys.fetch(key, key)] || @regenerator.metadata[key]
         return registered unless entry
 
         watched = entry.fetch(IncludeEdges::WATCH, {}).keys
         prior = entry["deps"].filter_map do |path|
-          path = path.to_path if path.respond_to?(:to_path)
-          path if path.is_a?(String)
+          normalize(path)
         end
         registered | prior | watched
       end
@@ -160,10 +176,9 @@ module Jekyll
         @dependencies = {}
       end
 
-      def include_choice(name, path, site)
-        candidates = self.class.candidates(site, name, path)
-        @resolutions[String.new(name)] = [path, candidates]
-        candidates.each { |candidate| dependency(candidate) }
+      def include_choice(name, path, states)
+        @resolutions[String.new(name)] = [path, states.keys]
+        @dependencies.merge!(states)
       end
 
       def self.candidates(site, name, path)
@@ -204,6 +219,7 @@ module Jekyll
           "destination" => IncludeEdges.resolve(page.site.dest),
           "raw" => @raw, "indirect" => indirect, "resolutions" => @resolutions,
           "source" => @entry["mtime"], "includes" => direct,
+          "upstream" => @external.coverage(direct.keys | indirect.keys | @files.keys),
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
@@ -291,7 +307,8 @@ module Jekyll
     module CachedInclusion
       def render(context)
         if site.incremental?
-          site.carve_include_choice(name, path)
+          @carve_candidates ||= LayoutReport.candidates(site, name, path).to_h { |candidate| [candidate, IncludeEdges.state(candidate)] }
+          site.carve_include_choice(name, path, @carve_candidates)
           @carve_state ||= [IncludeEdges.state(path)]
         end
         super.tap { site.carve_inclusion(path, @template, @carve_state.first) if @carve_state }

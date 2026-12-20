@@ -287,4 +287,58 @@ RSpec.describe "Incremental dependencies across renders" do
     site("moved_spec" => "/after/").process
     expect(File.read(File.join(@out, "a.html"))).to include("after")
   end
+
+  it "invalidates a consumer when a dependency returns to an old URL" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["return_spec"]
+
+      current.pages.sort_by!(&:name)
+      current.pages.last.data["permalink"] = current.config["return_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["return_spec"] && page.name == "a.crv"
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("a.crv"), page.site.in_source_dir("z.crv"))
+      page.content = page.site.pages.last.data["permalink"]
+    end
+    %w[a z].each { |name| write("#{name}.crv", "---\n---\nhello\n") }
+    %w[before after before].each do |name|
+      site("return_spec" => "/#{name}/").process
+      expect(File.read(File.join(@out, "a.html"))).to include(name)
+    end
+  end
+
+  it "does not prime the extension of a forced document with a custom renderer" do
+    skip "requires Document#renderer" unless Jekyll::Document.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["extension_spec"]
+
+      current.collections["notes"].docs.last.renderer.layouts = current.layouts
+    end
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      doc.data["permalink"] = "/hooked.xml" if doc.site.config["extension_spec"] && doc.data["regenerate"]
+    end
+    write("_notes/a.crv", "---\n---\nhello\n")
+    write("_notes/z.crv", "---\nregenerate: true\n---\nhello\n")
+    2.times { site("extension_spec" => true).process }
+    expect(File).to exist(File.join(@out, "hooked.xml"))
+  end
+
+  it "uses the cached fallback's original candidate states" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.includes_load_paths << current.in_source_dir("_theme") if current.config["cached_priority_spec"]
+    end
+    Jekyll::Hooks.register :pages, :post_render do |page|
+      next unless page.site.config["cached_priority_spec"]
+
+      source = page.site.in_source_dir("_includes/replacement.html")
+      File.rename(source, page.site.in_source_dir("_includes/header.html")) if File.exist?(source)
+    end
+    %w[a b].each { |name| write("#{name}.crv", "---\n---\n{% include header.html %}") }
+    write("_theme/header.html", "old")
+    write("_includes/replacement.html", "new")
+    2.times { site("cached_priority_spec" => true).process }
+    %w[a b].each { |name| expect(File.read(File.join(@out, "#{name}.html"))).to include("new") }
+  end
 end
