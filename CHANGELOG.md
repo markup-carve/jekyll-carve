@@ -16,7 +16,7 @@ Jekyll pages lint with the carve-lang 0.2.3 engine, and sites can turn single li
 
 - Include lint findings that only the lint pass reports, such as `include-attributes-unused`, are logged instead of only counted toward `strict` (#63).
 - With `carve.includes` on, page builds no longer stop with "include root and source path must be absolute"; pages, posts and collection documents resolve against the site source (#65).
-- Incremental builds no longer crash on an include cycle, rebuild a page once after an included file is deleted instead of on every build, and stop watching includes a page no longer uses, also when an include is named like a layout (#67, #69, #72, #76, #79).
+- Incremental builds no longer crash on an include cycle, rebuild a page once after an included file is deleted instead of on every build, and stop watching includes a page no longer uses, also when an include is named like a layout or shares a symlink with one (#67, #69, #72, #76, #79, #84).
 
 ### Improvements
 
