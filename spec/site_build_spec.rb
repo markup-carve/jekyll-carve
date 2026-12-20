@@ -1182,6 +1182,21 @@ RSpec.describe "Carve includes in a site build" do
     expect(File.mtime(File.join(@dir, "out", "notes", "pg.html"))).to eq(aged)
   end
 
+  it "keeps a dropped include watch sharing a theme link with a missing layout" do
+    write("_themes/plain/layouts/.keep", "")
+    write("_themes/plain/includes/default.crv", "plain include\n")
+    write("_themes/fancy/layouts/default.crv", "<main class=\"back\">{{ content }}</main>\n")
+    write("_themes/fancy/includes/default.crv", "fancy include\n")
+    active = File.join(@dir, "src", "_themes", "active")
+    File.symlink(File.join(@dir, "src", "_themes", "plain"), active)
+    File.symlink(File.join(active, "layouts"), File.join(@dir, "src", "_layouts"))
+    File.symlink(File.join(active, "includes", "default.crv"), File.join(@dir, "src", "_includes", "themed.crv"))
+    drop_and_age("themed.crv")
+    relink("_themes/active", File.join(@dir, "src", "_themes", "fancy"))
+    build({}, incremental: true)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
+  end
+
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
     FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
     File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))

@@ -278,17 +278,20 @@ module Jekyll
         end.uniq
       end
 
+      # The directory links on the way count even while no layout file
+      # exists: re-pointing one can bring the layout in.
       def layout_file_links(base)
         parent = File.dirname(base)
         stem = File.basename(base)
-        Dir.children(parent)
-           .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
-           .flat_map do |child|
-             found, reached = links(File.join(parent, child))
-             found + [reached]
-           end
+        on_the_way = links(parent).first
+        on_the_way + Dir.children(parent)
+                        .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
+                        .flat_map do |child|
+                          found, reached = links(File.join(parent, child))
+                          found + [reached]
+                        end
       rescue SystemCallError, ArgumentError, EncodingError
-        []
+        on_the_way || []
       end
 
       # A dropped include steers a layout when the layout leads through it
