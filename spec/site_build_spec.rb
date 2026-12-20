@@ -128,6 +128,88 @@ RSpec.describe "Carve includes in a site build" do
     expect { build({}, incremental: true) }.not_to raise_error
   end
 
+  # Push an edit past Jekyll's mtime comparison, whatever the file system's resolution.
+  def touch_later(relative)
+    path = File.join(@dir, "src", relative)
+    later = File.mtime(path) + 10
+    File.utime(later, later, path)
+  end
+
+  def age_output(relative)
+    path = File.join(@dir, "out", relative)
+    File.utime(Time.at(0), Time.at(0), path)
+  end
+
+  def output_aged?(relative)
+    File.mtime(File.join(@dir, "out", relative)) == Time.at(0)
+  end
+
+  it "rebuilds a self-including page on later incremental builds when its include changes" do
+    write("self.crv", "---\nrender_with_liquid: false\n---\n\n{{ self.crv }}\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
+    write("_includes/frag.crv", "fragment edited\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("self.html")).to include("fragment edited", "{{ self.crv }}")
+  end
+
+  it "survives incremental builds over a mutual include cycle and rebuilds both sides" do
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\nalpha\n\n{{ b.crv }}\n")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta\n\n{{ a.crv }}\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\nalpha edited\n\n{{ b.crv }}\n")
+    touch_later("a.crv")
+    build({}, incremental: true)
+    expect(output("a.html")).to include("alpha edited", "beta")
+    expect(output("b.html")).to include("alpha edited", "beta")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta edited\n\n{{ a.crv }}\n")
+    touch_later("b.crv")
+    build({}, incremental: true)
+    expect(output("a.html")).to include("beta edited")
+    expect(output("b.html")).to include("beta edited")
+  end
+
+  it "survives a cycle that a Liquid include_relative closes" do
+    write("lq.crv", "---\n---\n\nliquid side\n\n{% include_relative cv.crv %}\n")
+    write("cv.crv", "---\nrender_with_liquid: false\n---\n\ncarve side\n\n{{ lq.crv }}\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
+    write("cv.crv", "---\nrender_with_liquid: false\n---\n\ncarve edited\n\n{{ lq.crv }}\n")
+    touch_later("cv.crv")
+    build({}, incremental: true)
+    expect(output("lq.html")).to include("carve edited")
+  end
+
+  it "skips a page again once an edit removed its include cycle" do
+    write("a.crv", "---\nrender_with_liquid: false\n---\n\nalpha\n\n{{ b.crv }}\n")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta\n\n{{ a.crv }}\n")
+    build({}, incremental: true)
+    write("b.crv", "---\nrender_with_liquid: false\n---\n\nbeta alone\n")
+    touch_later("b.crv")
+    build({}, incremental: true)
+    expect(output("a.html")).to include("beta alone")
+    age_output("a.html")
+    age_output("b.html")
+    build({}, incremental: true)
+    expect(output_aged?("a.html")).to be(true)
+    expect(output_aged?("b.html")).to be(true)
+  end
+
+  it "walks a dependency cycle persisted in the metadata without recursing forever" do
+    %w[x.crv y.crv z.crv].each { |name| write(name, "#{name}\n") }
+    site = Jekyll::Site.new(Jekyll.configuration("source" => File.join(@dir, "src"),
+                                                 "destination" => File.join(@dir, "out"),
+                                                 "quiet" => true, "incremental" => true))
+    x, y, z = %w[x.crv y.crv z.crv].map { |name| File.join(@dir, "src", name) }
+    { x => [y], y => [z], z => [x] }.each do |path, deps|
+      site.regenerator.metadata[path] = { "mtime" => File.mtime(path), "deps" => deps }
+    end
+    touch_later("z.crv")
+    expect([x, y, z].map { |path| site.regenerator.modified?(path) }).to eq([true, true, true])
+  end
+
   it "still refuses an include that escapes the root" do
     File.write(File.join(@dir, "outside.crv"), "UNCONTAINED BODY\n")
     write("escape.crv", "---\nrender_with_liquid: false\n---\n\n{{ ../outside.crv }}\n")
