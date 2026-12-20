@@ -148,6 +148,20 @@ module Jekyll
         regenerator.carve_reports[[key, document]] = Set.new
       end
 
+      # Once every page rendered, retire the include watches no page reports.
+      def reconcile_include_edges(site)
+        regenerator = site.regenerator
+        return if !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
+
+        live = Hash.new { |hash, key| hash[key] = Set.new }
+        (site.pages + site.documents).each do |page|
+          key = page.respond_to?(:url) && include_edges_key(page)
+          live[key] << page.url if key
+        end
+        layouts = File.join(site.in_source_dir(site.config["layouts_dir"].to_s), "")
+        Jekyll::Carve::IncludeEdges.reconcile(regenerator, live, layouts)
+      end
+
       # The containment root configured under `carve.include_root`, or nil when
       # `carve.includes` is off.
       #
@@ -533,9 +547,10 @@ module Jekyll
         end
         Array(result[:dependencies]).each do |dependency|
           if dependency[:read] && dependency[:file]
-            register_dependency(document, File.join(root, dependency[:file].to_s))
-            # A symlink resolves elsewhere; its own watch is still reported.
-            report_include(document, lexical_target(root, dependency))
+            resolved = File.join(root, dependency[:file].to_s)
+            register_dependency(document, resolved)
+            # A symlink resolves elsewhere; its own path is watched and reported.
+            report_include(document, lexical_target(root, dependency), Pathname.new(resolved).cleanpath.to_s)
           else
             watch_unresolved_include(document, root, dependency)
           end
@@ -568,11 +583,13 @@ module Jekyll
         target if target.start_with?(File.join(base.to_s, ""))
       end
 
-      def report_include(document, target)
+      def report_include(document, target, resolved)
         regenerator = document.site&.regenerator
         return unless target && regenerator.respond_to?(:carve_reports)
 
-        Jekyll::Carve::IncludeEdges.report(regenerator, regenerator_key(document), document, target)
+        key = regenerator_key(document)
+        Jekyll::Carve::IncludeEdges.watch_alias(regenerator, key, target, resolved)
+        Jekyll::Carve::IncludeEdges.report(regenerator, key, document, target)
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
@@ -793,9 +810,10 @@ end
 # `carve.lint: strict` fails here, after every page was linted and before any
 # output is written.
 Jekyll::Hooks.register :site, :post_render do |site|
-  regenerator = site.regenerator
-  Jekyll::Carve::IncludeEdges.reconcile(regenerator) if regenerator.respond_to?(:carve_reports) && !regenerator.disabled?
   Array(site.converters).each do |converter|
-    converter.check_lint! if converter.is_a?(Jekyll::Carve::Converter)
+    next unless converter.is_a?(Jekyll::Carve::Converter)
+
+    converter.reconcile_include_edges(site)
+    converter.check_lint!
   end
 end

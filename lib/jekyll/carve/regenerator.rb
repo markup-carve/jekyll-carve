@@ -206,18 +206,22 @@ module Jekyll
 
       # After every page rendered, so the order of pages generated from one
       # source does not matter: retire each watch a page's previous render
-      # reported that no page of the source reports any more.
-      def reconcile(regenerator)
-        pages = regenerator.site.pages + regenerator.site.documents
-        live = pages.to_set { |page| page.url if page.respond_to?(:url) }
-        regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
+      # reported that no page of the source reports any more. `live` maps
+      # each Carve page's key to the URLs its pages have in this build; a
+      # watch inside `layouts` is never retired, as Jekyll cannot register a
+      # missing layout.
+      def reconcile(regenerator, live, layouts)
+        reports = regenerator.carve_reports.group_by { |(key, _), _| key }
+        (live.keys | reports.keys).each do |key|
           entry = regenerator.metadata[key]
-          retire(entry, reports, live) if entry
+          next unless entry && (entry.key?(OWNERS) || reports.key?(key))
+
+          retire(entry, reports.fetch(key, []), live.fetch(key, Set.new), layouts)
         end
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports, live)
+      def retire(entry, reports, live, layouts)
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
         # A page whose URL changed no longer reports for its old one.
@@ -230,7 +234,20 @@ module Jekyll
         end
         still = owners.values.flatten
         watch = entry[WATCH]
-        dropped.each { |path| watch.delete(path) unless still.include?(path) || kept.include?(path) } if watch.is_a?(Hash)
+        return unless watch.is_a?(Hash)
+
+        dropped.each do |path|
+          watch.delete(path) unless still.include?(path) || kept.include?(path) || path.start_with?(layouts)
+        end
+      end
+
+      # A resolved include whose directive path is not the file read (a
+      # symlink) is watched under that path too, so re-pointing it rebuilds.
+      def watch_alias(regenerator, key, target, resolved)
+        entry = regenerator.metadata[key]
+        return if entry.nil? || regenerator.disabled? || target == resolved
+
+        (entry[WATCH] ||= {})[target] ||= state(target)
       end
 
       # A file no page renders (a fragment, a layout) is re-added only by a

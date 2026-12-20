@@ -824,6 +824,39 @@ RSpec.describe "Carve includes in a site build" do
     end
   end
 
+  it "watches a symlink include a nested fragment names again after dropping it" do
+    link = File.join(@dir, "src", "_includes", "relink.crv")
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), link)
+    write("_includes/holder.crv", "holder\n\n{{ relink.crv }}\n")
+    write("relinked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/holder.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/holder.crv", "holder alone\n")
+    touch_later("_includes/holder.crv")
+    build({}, incremental: true)
+    write("_store/first.crv", "first body\n")
+    write("_includes/holder.crv", "holder\n\n{{ relink.crv }}\n")
+    File.utime(File.mtime(link) + 20, File.mtime(link) + 20, File.join(@dir, "src", "_includes", "holder.crv"))
+    build({}, incremental: true)
+    expect(output("relinked.html")).to include("first body")
+    write("_store/second.crv", "second body\n")
+    File.delete(link)
+    File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+    build({}, incremental: true)
+    expect(output("relinked.html")).to include("second body")
+  end
+
+  it "keeps a watch on a layout missing from the start once a nested fragment drops it" do
+    write("_includes/d.crv", "dee\n\n{{ ../_layouts/absent.crv }}\n")
+    write("absent.crv", "---\nlayout: absent\nrender_with_liquid: false\n---\n\n{{ _includes/d.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/d.crv", "dee alone\n")
+    touch_later("_includes/d.crv")
+    build({}, incremental: true)
+    write("_layouts/absent.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("absent.html")).to match(/class="back".*dee alone/m)
+  end
+
   it "keeps watching a repaired symlink include once it resolves" do
     File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
     write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")
