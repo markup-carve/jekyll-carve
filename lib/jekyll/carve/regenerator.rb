@@ -74,7 +74,7 @@ module Jekyll
         entry = @regenerator.metadata[node]
         @deps[node] = entry ? entry["deps"].dup : []
         @own_change[node] = entry.nil? || !(File.exist?(node) && entry["mtime"].eql?(File.mtime(node))) ||
-                            IncludeEdges.appeared?(entry)
+                            IncludeEdges.unresolved_changed?(entry)
       end
 
       # Pop the component rooted at `node` and give every member one answer.
@@ -111,22 +111,30 @@ module Jekyll
     # edges are therefore recorded under `carve_deps` and dropped before each
     # render, which registers what it read again. Edges Liquid registered are
     # not listed there and stay. An include that did not resolve is watched
-    # under `carve_missing` instead, so creating it rebuilds the page once.
+    # under `carve_unresolved` with the mtime it had (nil when absent), so a
+    # created or repaired target rebuilds the page once.
     module IncludeEdges
+      OWNED = "carve_owned"
+
       module_function
 
       # A page whose own file changed is re-added as Jekyll does for an own
       # change (all edges reset, Liquid registers its own again during this
       # render). Jekyll skips that when a dependency answered modified first,
-      # and the page would then rebuild once more on the next build.
+      # and the page would then rebuild once more on the next build. An entry
+      # from before ownership tracking is re-added the same way, once.
       def forget(regenerator, key)
         entry = regenerator.metadata[key]
         return unless entry
-        return regenerator.add(key) if stale?(key, entry)
 
-        owned = Array(entry.delete("carve_deps"))
-        entry["deps"] -= owned unless owned.empty?
-        entry.delete("carve_missing")
+        if stale?(key, entry) || !entry[OWNED]
+          regenerator.add(key)
+          entry = regenerator.metadata[key]
+        else
+          entry["deps"] -= Array(entry.delete("carve_deps"))
+          entry.delete("carve_unresolved")
+        end
+        entry[OWNED] = true
       end
 
       def record(regenerator, key, target)
@@ -140,12 +148,11 @@ module Jekyll
         (entry["carve_deps"] ||= []) << target if entry["deps"].include?(target)
       end
 
-      def watch_missing(regenerator, key, target)
+      def watch_unresolved(regenerator, key, target)
         entry = regenerator.metadata[key]
         return if entry.nil? || regenerator.disabled?
 
-        missing = (entry["carve_missing"] ||= [])
-        missing << target unless missing.include?(target)
+        (entry["carve_unresolved"] ||= {})[target] = mtime(target)
       end
 
       # A fragment no page renders is re-added only by a dependency walk that
@@ -160,8 +167,13 @@ module Jekyll
         File.exist?(path) && !entry["mtime"].eql?(File.mtime(path))
       end
 
-      def appeared?(entry)
-        Array(entry["carve_missing"]).any? { |path| File.exist?(path) }
+      def mtime(path)
+        File.exist?(path) ? File.mtime(path) : nil
+      end
+
+      def unresolved_changed?(entry)
+        unresolved = entry["carve_unresolved"]
+        unresolved.is_a?(Hash) && unresolved.any? { |path, seen| !mtime(path).eql?(seen) }
       end
     end
 
@@ -171,7 +183,7 @@ module Jekyll
 
       def existing_file_modified?(path)
         entry = metadata[path]
-        return super if entry["deps"].empty? && Array(entry["carve_missing"]).empty?
+        return super if entry["deps"].empty? && !entry["carve_unresolved"]
 
         DependencyWalk.new(self).modified?(path)
       end

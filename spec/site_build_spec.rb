@@ -289,6 +289,40 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("usespart.html")).to include("part edited")
   end
 
+  it "rebuilds a page once a non-text include is repaired" do
+    write("fixme.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    File.binwrite(File.join(@dir, "src", "_includes", "frag.crv"), "bad \xFF\xFE bytes\n".b)
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("fixme.html")).to include("{{ _includes/frag.crv }}")
+    age_output("fixme.html")
+    build({}, incremental: true)
+    expect(output_aged?("fixme.html")).to be(true)
+    write("_includes/frag.crv", "fragment repaired\n")
+    touch_later("_includes/frag.crv")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    expect(output("fixme.html")).to include("fragment repaired")
+  end
+
+  it "takes over include edges persisted before ownership tracking" do
+    write("old.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/frag.crv }}\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value do |entry|
+      entry.delete("carve_owned")
+      entry.delete("carve_deps")
+    end
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    File.delete(File.join(@dir, "src", "_includes", "frag.crv"))
+    build({}, incremental: true)
+    age_output("old.html")
+    build({}, incremental: true)
+    expect(output_aged?("old.html")).to be(true)
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)

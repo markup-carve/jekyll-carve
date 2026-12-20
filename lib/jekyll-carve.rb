@@ -531,28 +531,27 @@ module Jekyll
           if dependency[:read] && dependency[:file]
             register_dependency(document, File.join(root, dependency[:file].to_s))
           else
-            watch_missing_include(document, root, dependency)
+            watch_unresolved_include(document, root, dependency)
           end
         end
       end
 
-      # Rebuild the page once an include that did not resolve appears.
+      # Rebuild the page once an include that did not resolve is created or
+      # changed (a directory, unreadable or non-text target is watched too).
       #
       # The engine reports the directive as written, relative to the file that
-      # holds it. Only an absent target is watched: an existing one that did
-      # not resolve (a directory, unreadable or not text) would answer
-      # "appeared" on every build. A target outside the root is not watched:
-      # containment would refuse it anyway. Pathname, not File.expand_path,
-      # so a leading `~` stays part of the path as it is for the engine.
-      def watch_missing_include(document, root, dependency)
+      # holds it. A target outside the root is not watched: containment would
+      # refuse it anyway. Pathname, not File.expand_path, so a leading `~`
+      # stays part of the path as it is for the engine.
+      def watch_unresolved_include(document, root, dependency)
         regenerator = document.site&.regenerator
         return unless regenerator.respond_to?(:metadata) && dependency[:path] && dependency[:from]
 
         base = Pathname.new(root.to_s).cleanpath
         target = base.join(dependency[:from].to_s).dirname.join(dependency[:path].to_s).cleanpath.to_s
-        return if File.exist?(target) || !target.start_with?(File.join(base.to_s, ""))
+        return unless target.start_with?(File.join(base.to_s, ""))
 
-        Jekyll::Carve::IncludeEdges.watch_missing(regenerator, regenerator_key(document), target)
+        Jekyll::Carve::IncludeEdges.watch_unresolved(regenerator, regenerator_key(document), target)
       end
 
       # Tell Jekyll the page has to be rebuilt when this target changes.
