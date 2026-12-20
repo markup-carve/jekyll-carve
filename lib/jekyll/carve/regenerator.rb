@@ -243,17 +243,8 @@ module Jekyll
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
           report = site.carve_layout_report(page)
-          layouts[output] = report.rules.keys
-          if !page.is_a?(Document) || page.write?
-            snapshots = (entry[OUTPUTS] ||= {})
-            snapshots[output] = {
-              "includes" => regenerator.carve_inputs(reported),
-              "source" => entry["mtime"],
-              "renderer" => report.initial,
-              "layouts" => report.inputs,
-              "layout_files" => report.files
-            }
-          end
+          layouts[output] = report.rules.keys.grep(String)
+          report.stage(entry, output, regenerator.carve_inputs(reported))
           dir_map[output] = dirs
           filters[output] = { "by_name" => report.rules }
           previous = Array(owners[output])
@@ -601,7 +592,11 @@ module Jekyll
 
       def carve_layout_report(page)
         @carve_reports ||= {}.compare_by_identity
-        @carve_reports[page] ||= LayoutReport.new
+        @carve_reports[page] ||= LayoutReport.new(@carve_requested)
+      end
+
+      def carve_written(page)
+        @carve_reports&.delete(page)&.written(page)
       end
 
       def carve_file_state(path)
@@ -628,13 +623,14 @@ module Jekyll
             @carve_files = {}
           end
           @carve_document = document
-          initial = document.renderer.layouts
+          @carve_requested = document.data["layout"]&.dup
+          initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
           @carve_initial = initial.equal?(layouts) ? @carve_selection : initial.dup
           regenerator.check_carve_output(document)
         end
         super
       ensure
-        @carve_document = @carve_initial = nil
+        @carve_document = @carve_initial = @carve_requested = nil
       end
 
       def carve_retry?
@@ -684,7 +680,9 @@ module Jekyll
 
           path = IncludeEdges.output_path(document)
           snapshot = outputs[path]
-          carve_pending[document] = true if !snapshot || output_changed?(snapshot, entry)
+          if !snapshot || snapshot["requested"] != document.data["layout"] || output_changed?(snapshot, entry)
+            carve_pending[document] = true
+          end
         end
       end
 

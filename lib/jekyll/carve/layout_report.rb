@@ -22,19 +22,38 @@ module Jekyll
     # A report belongs to one render. Record actual objects as Jekyll visits
     # them, so the renderer owns cycle detection and parent resolution.
     class LayoutReport
-      attr_reader :rules, :files, :inputs, :initial
+      attr_reader :rules, :files, :inputs, :initial, :requested
 
-      def initialize
+      def initialize(requested)
+        @requested = requested
         @rules = {}
         @files = {}
         @inputs = {}
         @initial = {}
       end
 
+      def stage(entry, output, includes)
+        @entry = entry
+        @output = output
+        @includes = includes
+      end
+
+      def written(page)
+        return unless @entry && @output == IncludeEdges.output_path(page)
+
+        snapshots = (@entry[IncludeEdges::OUTPUTS] ||= {})
+        snapshots[@output] = {
+          "source" => @entry["mtime"], "includes" => @includes,
+          "requested" => @requested, "renderer" => @initial,
+          "layouts" => @inputs, "layout_files" => @files
+        }
+        @entry = nil
+      end
+
       def request(site, map, name, first: false)
         return if name.nil?
 
-        @name = name.to_s
+        @name = first ? name.to_s : name
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
         if first
@@ -58,6 +77,28 @@ module Jekyll
       end
     end
 
+    module ConverterReports
+      # Before a Carve page renders, open the report of the includes it reads
+      # (see Jekyll::Carve::IncludeEdges.reconcile).
+      def open_include_report(document)
+        regenerator = document.site&.regenerator
+        key = include_edges_key(document)
+        return if key.nil? || !document.respond_to?(:destination) || !regenerator.respond_to?(:carve_reports)
+        return if regenerator.disabled? || !document.site.carve_rendering?(document)
+
+        document.site.carve_layout_report(document)
+        regenerator.carve_reports[[key, document]] = Set.new
+      end
+
+      # Once every page rendered, retire the include watches no page reports.
+      def reconcile_include_edges(site)
+        regenerator = site.regenerator
+        return if !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
+
+        Jekyll::Carve::IncludeEdges.reconcile(regenerator)
+      end
+    end
+
     module LayoutUse
       def place_in_layouts(content, payload, info)
         if site.carve_rendering?(document) && site.regenerator.carve_reporting?(document)
@@ -77,4 +118,9 @@ module Jekyll
       end
     end
   end
+end
+
+
+Jekyll::Hooks.register %i[pages documents], :post_write do |document|
+  document.site.carve_written(document) if document.site.respond_to?(:carve_written)
 end

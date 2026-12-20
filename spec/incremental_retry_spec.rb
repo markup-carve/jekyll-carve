@@ -403,4 +403,67 @@ RSpec.describe "Incremental output freshness" do
     site("custom_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
   end
+
+  it "keeps a failed destination pending when the retry writes elsewhere" do
+    write("pg.crv", "---\n---\nold\n")
+    write("bad.crv", "---\n---\nok\n")
+    first = "#{@out}-first"
+    second = "#{@out}-second"
+    FileUtils.mkdir_p([first, second])
+    switch = lambda do |dest|
+      File.symlink(dest, "#{@out}.new")
+      File.rename("#{@out}.new", @out)
+    end
+    switch.call(first)
+    build = site("carve" => { "lint" => "strict" })
+    build.process
+    write("pg.crv", "---\n---\nnew\n")
+    write("bad.crv", "---\n---\n[x](#nope)\n")
+    expect { build.process }.to raise_error(Jekyll::Errors::FatalException)
+    switch.call(second)
+    write("bad.crv", "---\n---\nok\n")
+    build.process
+    switch.call(first)
+    build.process
+    expect(File.read(File.join(first, "pg.html"))).to include("new")
+  end
+
+  it "compares the layout requested by a site hook before page hooks" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["request_spec"]
+
+      current.pages.first.data["layout"] = current.layouts.key?("preferred") ? "preferred" : "fallback"
+    end
+    write("_layouts/fallback.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\n---\nhello\n")
+    site("request_spec" => true).process
+    write("_layouts/preferred.html", "<article>{{ content }}</article>")
+    site("request_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<article>")
+  end
+
+  it "does not settle an output from a standalone render" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      current.pages.first.render(current.layouts, current.site_payload) if current.config["standalone_spec"]
+    end
+    layout_pair
+    write("pg.crv", "---\nlayout: alpha\n---\nhello\n")
+    site.process
+    site("standalone_spec" => true).process
+    link("_layouts/alpha.html", "_store/two.html")
+    site.process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<two>")
+  end
+
+  it "uses the raw parent key for a plugin layout" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      current.layouts[1] = current.layouts["outer"] if current.config["integer_spec"]
+    end
+    write("_layouts/child.html", "---\nlayout: 1\n---\n{{ content }}")
+    write("_layouts/outer.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: child\n---\nhello\n")
+    site.process
+    site("integer_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
 end
