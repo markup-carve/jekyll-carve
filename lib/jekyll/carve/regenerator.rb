@@ -239,24 +239,38 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         protected = owners.values.flatten | kept
-        through = dropped.empty? ? [] : layout_links(layouts, dir_map, scans)
-        dropped.uniq.each do |path|
-          next if protected.include?(path)
+        dropped = dropped.uniq - protected
+        return if dropped.empty?
+
+        requested = layouts.to_h { |output, names| [output, [names.select { |name| layout_key?(name) }, now(dir_map[output])]] }
+        through = layout_links(requested, scans)
+        dropped.each do |path|
           next if through.include?(path) || through.include?(hop_form(path))
 
           candidates = hops(path)
-          next if layouts.any? { |output, names| names.any? && layout_hop?(candidates, names, dir_map[output]) }
+          next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
 
           watch.delete(path)
         end
       end
 
+      # A name `LayoutReader` could produce: relative, no `.`/`..` segment.
+      def layout_key?(name)
+        !name.include?("\0") && !name.start_with?("/") && name.split("/").none? { |part| part.empty? || part.match?(/\A\.\.?\z/) }
+      end
+
+      # Recorded layout directories plus where they lead now, as a skipped
+      # output's link may have moved since; nil (never recorded) stays nil.
+      def now(dirs)
+        dirs&.flat_map { |dir| [dir, File.join(resolve(dir.chomp("/")), "")] }&.uniq
+      end
+
       # Every hop of the requested layout files' own symlinks: a dropped
       # include a layout links through is still that layout's dependency.
       # `scans` caches each lookup for one reconcile.
-      def layout_links(layouts, dir_map, scans)
-        layouts.flat_map do |output, names|
-          Array(dir_map[output]).product(names).flat_map do |dir, name|
+      def layout_links(requested, scans)
+        requested.values.flat_map do |names, dirs|
+          Array(dirs).product(names).flat_map do |dir, name|
             scans[[dir, name]] ||= layout_file_hops(File.join(dir, name))
           end
         end.uniq

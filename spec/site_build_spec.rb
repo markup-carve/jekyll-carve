@@ -1035,6 +1035,24 @@ RSpec.describe "Carve includes in a site build" do
     expect(File.mtime(page)).to eq(aged)
   end
 
+  it "builds when a page whose layout name holds a null byte drops an include" do
+    write("_store/one.crv", "one\n")
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), File.join(@dir, "src", "_includes", "nul.crv"))
+    write("_includes/frag.crv", "frag\n\n{{ nul.crv }}\n")
+    write("_notes/pg.crv", "---\nlayout: \"bad\\0name\"\nrender_with_liquid: false\n---\n\n{{ ../_includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/frag.crv", "frag alone\n")
+    touch_later("_includes/frag.crv")
+    expect { build({}, incremental: true) }.not_to raise_error
+    expect(output("notes/pg.html")).to include("frag alone")
+  end
+
+  it "accepts only layout names Jekyll's layout reader can produce" do
+    expect(Jekyll::Carve::IncludeEdges.layout_key?("parts/default")).to be(true)
+    expect(Jekyll::Carve::IncludeEdges.layout_key?("../_includes/default")).to be(false)
+    expect(Jekyll::Carve::IncludeEdges.layout_key?("/abs")).to be(false)
+  end
+
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
     FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
     File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))
