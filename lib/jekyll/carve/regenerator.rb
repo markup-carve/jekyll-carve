@@ -209,7 +209,7 @@ module Jekyll
       # source does not matter: retire each watch a page's previous render
       # reported that no page of the source reports any more. A page that
       # left the build keeps its list: its output may come back unrendered.
-      # A watch on a file a page's last render requested as a layout is never
+      # A watch on a layout file a page's last render requested is never
       # retired, as Jekyll cannot register a missing layout.
       def reconcile(regenerator)
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
@@ -235,7 +235,8 @@ module Jekyll
 
         protected = owners.values.flatten | kept
         names = layouts.values.flatten.uniq
-        dropped.each { |path| watch.delete(path) unless protected.include?(path) || layout_file?(path, names) }
+        dirs = layout_dirs(reports.first[0][1].site)
+        dropped.each { |path| watch.delete(path) unless protected.include?(path) || layout_file?(path, names, dirs) }
       end
 
       # The layout names a page requests, its own and each one's parent, down
@@ -250,12 +251,20 @@ module Jekyll
         names
       end
 
-      # Named like a requested layout, subdirectories included, as written or
-      # where its symlinks lead.
-      def layout_file?(path, layouts)
+      # The directories Jekyll reads layouts from, as written and resolved.
+      def layout_dirs(site)
+        dirs = [site.in_source_dir(site.config["layouts_dir"]), site.theme&.layouts_path].compact
+        (dirs | dirs.map { |dir| resolve(dir) }).map { |dir| File.join(dir, "") }
+      end
+
+      # A file Jekyll would read as a requested layout: under a layouts
+      # directory, named as `LayoutReader#layout_name` does, as written or
+      # where its symlinks lead. A same-named file elsewhere is no layout.
+      def layout_file?(path, layouts, dirs)
         [path, resolve(path)].any? do |candidate|
-          stem = candidate.delete_suffix(File.extname(candidate))
-          layouts.any? { |name| stem.end_with?("/#{name}") }
+          dirs.any? do |dir|
+            candidate.start_with?(dir) && layouts.include?(candidate.delete_prefix(dir).split(".")[0..-2].join("."))
+          end
         end
       end
 
