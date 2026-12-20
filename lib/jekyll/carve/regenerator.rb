@@ -401,7 +401,7 @@ module Jekyll
       # The settings a page's layout entries were filtered with, kept per
       # output like its layout directories; nil (not read) keeps watches.
       def layout_filter(site)
-        { "source" => site.source.dup, "exclude" => Array(site.exclude).dup, "include" => Array(site.include).dup }
+        { "source" => site.source.dup, "exclude" => Array(site.exclude).map(&:dup), "include" => Array(site.include).map(&:dup) }
       end
 
       # Whether `LayoutReader` can read `relative` (to a layouts directory)
@@ -414,18 +414,26 @@ module Jekyll
       def layout_entry?(rules, relative)
         return true if rules.nil?
         return false if relative.split("/").any? { |part| part.start_with?(".") } || relative.end_with?(".")
+        return true if directory_rule?(rules, relative)
 
         filter = Jekyll::EntryFilter.new(FilterSite.new(rules["source"], Array(rules["exclude"]), Array(rules["include"])))
         included = filter.included?(relative)
-        excluded = filter.excluded?(relative)
-        # An `exclude` pattern ending in `/` matches a directory of that name
-        # under the source, which can go away.
-        return true if excluded && File.directory?(File.join(rules["source"], relative))
-        return false if excluded && !included
+        return false if filter.excluded?(relative) && !included
 
         included || !(filter.special?(relative) || filter.backup?(relative))
       rescue StandardError
         true
+      end
+
+      # An `exclude` or `include` pattern ending in `/` matches the entry (or
+      # its base name, for `include`) only while a directory of that name
+      # exists under the source, which can change.
+      def directory_rule?(rules, relative)
+        patterns = Array(rules["exclude"]) + Array(rules["include"])
+        [relative, File.basename(relative)].any? do |entry|
+          as_directory = "#{File.join(rules["source"], entry)}/"
+          patterns.any? { |pattern| pattern.is_a?(String) && File.join(rules["source"], pattern) == as_directory }
+        end
       end
 
       # `path`, each link target along its symlinks, and where it all leads.

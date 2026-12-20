@@ -1637,4 +1637,35 @@ RSpec.describe "Carve includes in a site build" do
     build({}, incremental: true, extra: extra)
     expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
   end
+
+  it "keeps a dropped include watch an include pattern can admit through a directory of the layout's name" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts"))
+    src_link("_includes/x.crv", File.join(@dir, "src", "_layouts", "_default.crv"))
+    extra = { "include" => ["_default.crv/"] }
+    drop_and_age_in("x.crv", "_default", extra)
+    FileUtils.mkdir_p(File.join(@dir, "src", "_default.crv"))
+    write("_layouts/_default.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true, extra: extra)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
+  end
+
+  it "snapshots the exclude patterns the layout reader used, not ones a later hook changed in place" do
+    Jekyll::Hooks.register(:site, :post_read) do |site|
+      site.exclude.each { |pattern| pattern.downcase! if pattern == "Default.crv" } if site.config["carve_spec_downcase_after_read"]
+    end
+    Jekyll::Hooks.register(:site, :post_write) do |site|
+      site.exclude.each { |pattern| pattern.replace("Default.crv") if pattern == "default.crv" } if site.config["carve_spec_downcase_after_read"]
+    end
+    write("_store/one.crv", "<main>{{ content }}</main>\n")
+    write("_store/two.crv", "<main class=\"back\">{{ content }}</main>\n")
+    src_link("_layouts/default.crv", File.join(@dir, "src", "_store", "one.crv"))
+    src_link("_includes/lay.crv", File.join(@dir, "src", "_layouts", "default.crv"))
+    extra = { "carve_spec_downcase_after_read" => true, "exclude" => [+"Default.crv"] }
+    drop_and_age_in("lay.crv", "default", extra)
+    same = File.mtime(File.join(@dir, "src", "_store", "one.crv"))
+    File.utime(same, same, File.join(@dir, "src", "_store", "two.crv"))
+    relink("_layouts/default.crv", File.join(@dir, "src", "_store", "two.crv"))
+    build({}, incremental: true, extra: extra)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
+  end
 end
