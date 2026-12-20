@@ -245,9 +245,10 @@ module Jekyll
         requested = layouts.to_h { |output, names| [output, [names.select { |name| layout_key?(name) }, now(dir_map[output])]] }
         through = layout_links(requested, scans)
         dropped.each do |path|
-          next if through.include?(path) || through.include?(hop_form(path))
-
           candidates = hops(path)
+          next if candidates.any? { |hop| through.include?(hop) && (hop == path || File.symlink?(hop)) }
+          next if through.include?(hop_form(path))
+
           next if requested.any? { |_, (names, dirs)| names.any? && layout_hop?(candidates, names, dirs) }
 
           watch.delete(path)
@@ -256,7 +257,7 @@ module Jekyll
 
       # A name `LayoutReader` could produce: relative, no `.`/`..` segment.
       def layout_key?(name)
-        !name.include?("\0") && !name.start_with?("/") && name.split("/").none? { |part| part.empty? || part.match?(/\A\.\.?\z/) }
+        !name.empty? && !name.include?("\0") && !name.start_with?("/") && name.split("/", -1).none? { |part| part.empty? || part.match?(/\A\.\.?\z/) }
       end
 
       # Recorded layout directories plus where they lead now, as a skipped
@@ -280,7 +281,7 @@ module Jekyll
         parent = File.dirname(base)
         stem = File.basename(base)
         Dir.children(parent)
-           .select { |child| child.b.match?(/\A[^.].*\./n) && child.split(".")[0..-2].join(".") == stem }
+           .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
            .flat_map { |child| hops(File.join(parent, child)) }
       rescue SystemCallError, ArgumentError, EncodingError
         []
@@ -327,7 +328,7 @@ module Jekyll
       # any path named like a requested layout counts, as it did then.
       def layout_hop?(candidates, layouts, dirs)
         candidates.any? do |candidate|
-          next false unless File.basename(candidate).b.match?(/\A[^.].*\./n)
+          next false unless File.basename(candidate).b.match?(/\A[^.].*\./mn)
           next layouts.any? { |name| candidate.split(".")[0..-2].join(".").end_with?("/#{name}") } if dirs.nil?
 
           dirs.any? do |dir|

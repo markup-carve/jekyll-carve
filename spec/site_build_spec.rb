@@ -1051,6 +1051,30 @@ RSpec.describe "Carve includes in a site build" do
     expect(Jekyll::Carve::IncludeEdges.layout_key?("parts/default")).to be(true)
     expect(Jekyll::Carve::IncludeEdges.layout_key?("../_includes/default")).to be(false)
     expect(Jekyll::Carve::IncludeEdges.layout_key?("/abs")).to be(false)
+    expect(Jekyll::Carve::IncludeEdges.layout_key?("")).to be(false)
+    expect(Jekyll::Carve::IncludeEdges.layout_key?("default/")).to be(false)
+  end
+
+  it "keeps a dropped include watch that shares an intermediate link with a layout" do
+    write("_store/one.crv", "<main>{{ content }}</main>\n")
+    write("_store/two.crv", "<main class=\"back\">{{ content }}</main>\n")
+    active = File.join(@dir, "src", "_store", "active.crv")
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), active)
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts"))
+    File.symlink(active, File.join(@dir, "src", "_layouts", "default.crv"))
+    File.symlink(active, File.join(@dir, "src", "_includes", "shared.crv"))
+    write("_includes/frag.crv", "frag\n\n{{ shared.crv }}\n")
+    write("_notes/pg.crv", "---\nlayout: default\nrender_with_liquid: false\n---\n\n{{ ../_includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/frag.crv", "frag alone\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    same = File.mtime(File.join(@dir, "src", "_store", "one.crv"))
+    File.utime(same, same, File.join(@dir, "src", "_store", "two.crv"))
+    File.delete(active)
+    File.symlink(File.join(@dir, "src", "_store", "two.crv"), active)
+    build({}, incremental: true)
+    expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
   end
 
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
