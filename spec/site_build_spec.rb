@@ -1013,6 +1013,28 @@ RSpec.describe "Carve includes in a site build" do
     expect(output("notes/pg.html")).to match(/class="back".*frag alone/m)
   end
 
+  it "retires a dropped include watch that only shares its target with a layout" do
+    write("_store/one.crv", "<main>{{ content }}</main>\n")
+    write("_store/two.crv", "two\n")
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts"))
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), File.join(@dir, "src", "_layouts", "default.crv"))
+    alias_path = File.join(@dir, "src", "_includes", "x.crv")
+    File.symlink(File.join(@dir, "src", "_store", "one.crv"), alias_path)
+    write("_includes/frag.crv", "frag\n\n{{ x.crv }}\n")
+    write("_notes/pg.crv", "---\nlayout: default\nrender_with_liquid: false\n---\n\n{{ ../_includes/frag.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/frag.crv", "frag alone\n")
+    touch_later("_includes/frag.crv")
+    build({}, incremental: true)
+    page = File.join(@dir, "out", "notes", "pg.html")
+    aged = File.mtime(page) - 60
+    File.utime(aged, aged, page)
+    File.delete(alias_path)
+    File.symlink(File.join(@dir, "src", "_store", "two.crv"), alias_path)
+    build({}, incremental: true)
+    expect(File.mtime(page)).to eq(aged)
+  end
+
   it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
     FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
     File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))

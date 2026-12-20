@@ -213,14 +213,15 @@ module Jekyll
       # A watch on a layout file a page's last render requested is never
       # retired, as Jekyll cannot register a missing layout.
       def reconcile(regenerator)
+        scans = {}
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
           entry = regenerator.metadata[key]
-          retire(entry, reports) if entry
+          retire(entry, reports, scans) if entry
         end
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports)
+      def retire(entry, reports, scans = {})
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
@@ -238,12 +239,12 @@ module Jekyll
         return unless watch.is_a?(Hash)
 
         protected = owners.values.flatten | kept
-        through = dropped.empty? ? [] : layout_links(layouts, dir_map)
+        through = dropped.empty? ? [] : layout_links(layouts, dir_map, scans)
         dropped.uniq.each do |path|
           next if protected.include?(path)
+          next if through.include?(path) || through.include?(hop_form(path))
 
           candidates = hops(path)
-          next if candidates.intersect?(through)
           next if layouts.any? { |output, names| names.any? && layout_hop?(candidates, names, dir_map[output]) }
 
           watch.delete(path)
@@ -252,17 +253,23 @@ module Jekyll
 
       # Every hop of the requested layout files' own symlinks: a dropped
       # include a layout links through is still that layout's dependency.
-      def layout_links(layouts, dir_map)
+      # `scans` caches each lookup for one reconcile.
+      def layout_links(layouts, dir_map, scans)
         layouts.flat_map do |output, names|
           Array(dir_map[output]).product(names).flat_map do |dir, name|
-            base = File.join(dir, name)
-            Dir.children(File.dirname(base))
-               .select { |child| child.b.match?(/\A[^.].*\./n) && child.split(".")[0..-2].join(".") == File.basename(base) }
-               .flat_map { |child| hops(File.join(File.dirname(base), child)) }
-          rescue SystemCallError, ArgumentError, EncodingError
-            []
+            scans[[dir, name]] ||= layout_file_hops(File.join(dir, name))
           end
         end.uniq
+      end
+
+      def layout_file_hops(base)
+        parent = File.dirname(base)
+        stem = File.basename(base)
+        Dir.children(parent)
+           .select { |child| child.b.match?(/\A[^.].*\./n) && child.split(".")[0..-2].join(".") == stem }
+           .flat_map { |child| hops(File.join(parent, child)) }
+      rescue SystemCallError, ArgumentError, EncodingError
+        []
       end
 
       # The layout names a page requests, its own and each one's parent, down
@@ -326,9 +333,14 @@ module Jekyll
           current = link.start_with?("/") ? link : File.join(File.dirname(current), link)
           found << current
         end
-        found | found.map { |hop| File.join(resolve(File.dirname(hop)), File.basename(hop)) } | [resolve(path)]
+        found | found.map { |hop| hop_form(hop) } | [resolve(path)]
       rescue SystemCallError, ArgumentError, EncodingError
         [path, resolve(path)]
+      end
+
+      # `path` with its parent resolved, the link itself kept.
+      def hop_form(path)
+        File.join(resolve(File.dirname(path)), File.basename(path))
       end
 
       # Where `path` leads through every symlink, dangling ones included, in
