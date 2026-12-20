@@ -119,9 +119,19 @@ module Jekyll
     # alone: they may also belong to another page generated from the same
     # source. An include that did not resolve is watched the same way. Jekyll
     # resets all of it when the page file itself changes.
+    #
+    # Each page (by output path) keeps the watched include paths its latest render
+    # reported under `carve_owners`; once every page of the build rendered, a
+    # watch no page of the source reports any more is retired. Watches made
+    # here for gone edges (`carve_kept`) are never retired: the edge may also
+    # be a layout Jekyll cannot register again.
     module IncludeEdges
       WATCH = "carve_watch"
       TARGETS = "carve_targets"
+      GUESSED = "carve_guessed"
+      OWNERS = "carve_owners"
+      KEPT = "carve_kept"
+      LAYOUTS = "carve_layouts"
 
       module_function
 
@@ -134,44 +144,154 @@ module Jekyll
         return unless entry
 
         # Metadata written before `carve_targets` existed has no list; there
-        # an edge to a Carve file is taken for an include edge.
-        legacy = !entry.key?(TARGETS)
-        entry[TARGETS] ||= entry["deps"].select { |dep| carve_file&.call(dep) }
+        # an edge to a Carve file is only guessed to be an include edge (it
+        # may be a `.crv` layout), until a render records it.
+        unless entry.key?(TARGETS)
+          entry[GUESSED] = entry["deps"].select { |dep| carve_file&.call(dep) }
+          entry[TARGETS] = []
+        end
+        # Watches from before ownership tracking have no known origin.
+        if entry[WATCH].is_a?(Hash) && !entry.key?(OWNERS)
+          entry[KEPT] = (entry[KEPT] || []) | entry[WATCH].keys
+          entry[OWNERS] = {}
+        end
+        guessed = entry[GUESSED] || []
         gone, other = entry["deps"].reject { |dep| File.exist?(dep) }
-                                   .partition { |dep| entry[TARGETS].include?(dep) }
+                                   .partition { |dep| entry[TARGETS].include?(dep) || guessed.include?(dep) }
         if stale?(key, entry)
           # A gone edge nobody can register again (a deleted layout) is kept,
           # as Jekyll's own reset would have kept it on this path; one only
-          # guessed to be an include (older metadata) stays watched. The
-          # render registers again whatever include it still needs.
+          # guessed to be an include stays watched. The render registers
+          # again whatever include it still needs.
           regenerator.add(key)
           entry = regenerator.metadata[key]
           entry["deps"] |= other
-          gone = [] unless legacy
+          gone &= guessed
         else
           entry["deps"] -= gone
           entry[TARGETS] -= gone
+          entry[GUESSED] = guessed - gone if entry.key?(GUESSED)
         end
         gone.each { |dep| (entry[WATCH] ||= {})[dep] = state(dep) }
+        entry[KEPT] = (entry[KEPT] || []) | gone unless gone.empty?
         entry[TARGETS] ||= []
       end
 
-      def record(regenerator, key, target)
+      def record(regenerator, key, target, owner = nil)
         regenerator.add_dependency(key, target)
         entry = regenerator.respond_to?(:metadata) ? regenerator.metadata[key] : nil
         return unless entry && entry["deps"].include?(target)
 
+        report(regenerator, key, owner, target)
         targets = (entry[TARGETS] ||= [])
         targets << target unless targets.include?(target)
+        entry[GUESSED]&.delete(target)
       end
 
-      def watch(regenerator, key, target)
+      def watch(regenerator, key, target, owner = nil)
         entry = regenerator.metadata[key]
         return if entry.nil? || regenerator.disabled?
 
-        # An edge older metadata kept to this target would never settle.
-        entry["deps"].delete(target)
+        report(regenerator, key, owner, target)
+        # An edge older metadata kept to this target would never settle. It
+        # may be a deleted layout, so its watch is kept like `forget`'s.
+        entry[KEPT] = (entry[KEPT] || []) | [target] if entry["deps"].delete(target)
         (entry[WATCH] ||= {})[target] = state(target)
+      end
+
+      def report(regenerator, key, owner, target)
+        return unless owner && regenerator.respond_to?(:carve_reports)
+
+        regenerator.carve_reports[[key, owner]]&.add(target)
+      end
+
+      # After every page rendered, so the order of pages generated from one
+      # source does not matter: retire each watch a page's previous render
+      # reported that no page of the source reports any more. A page that
+      # left the build keeps its list: its output may come back unrendered.
+      # A watch on a file a page's last render requested as a layout is never
+      # retired, as Jekyll cannot register a missing layout.
+      def reconcile(regenerator)
+        regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
+          entry = regenerator.metadata[key]
+          retire(entry, reports) if entry
+        end
+        regenerator.carve_reports.clear
+      end
+
+      def retire(entry, reports)
+        kept = entry[KEPT] || []
+        owners = (entry[OWNERS] ||= {})
+        layouts = (entry[LAYOUTS] ||= {})
+        dropped = reports.flat_map do |(_, page), reported|
+          output = output_path(page)
+          layouts[output] = layout_chain(page)
+          previous = Array(owners[output])
+          owners[output] = reported.to_a - kept
+          previous - owners[output]
+        end
+        watch = entry[WATCH]
+        return unless watch.is_a?(Hash)
+
+        protected = owners.values.flatten | kept
+        names = layouts.values.flatten.uniq
+        dropped.each { |path| watch.delete(path) unless protected.include?(path) || layout_file?(path, names) }
+      end
+
+      # The layout names a page requests, its own and each one's parent, down
+      # to the first that is missing; looked up as Jekyll does, by `to_s`.
+      def layout_chain(page)
+        names = []
+        name = page.data["layout"]
+        until name.nil? || names.include?(name.to_s)
+          names << name.to_s
+          name = page.site.layouts[name.to_s]&.data&.fetch("layout", nil)
+        end
+        names
+      end
+
+      # Named like a requested layout, subdirectories included, as written or
+      # where its symlinks lead.
+      def layout_file?(path, layouts)
+        [path, resolve(path)].any? do |candidate|
+          stem = candidate.delete_suffix(File.extname(candidate))
+          layouts.any? { |name| stem.end_with?("/#{name}") }
+        end
+      end
+
+      # Where `path` leads through every symlink, dangling ones included, in
+      # file system order (`..` after a link means its target's parent). A
+      # link target is a literal path: no `~` expansion.
+      def resolve(path, hops = 0)
+        current = Pathname.new(path)
+        while hops < 40
+          return current.realpath.to_s if current.exist? && !current.symlink?
+          return (Pathname.new(resolve(current.dirname.to_s, hops + 1)) + current.basename).to_s unless current.symlink?
+
+          link = current.readlink
+          current = link.absolute? ? link : Pathname.new(File.join(current.dirname.to_s, link.to_s))
+          hops += 1
+        end
+        current.to_s
+      rescue SystemCallError, ArgumentError, EncodingError
+        path
+      end
+
+      # A page's output path, under the destination's real path so a
+      # symlinked destination is the same output and another one is not.
+      def output_path(page)
+        dest = page.site.dest
+        relative = page.destination(dest).delete_prefix(File.join(dest, ""))
+        File.join(resolve(dest), relative)
+      end
+
+      # A resolved include whose directive path is not the file read (a
+      # symlink) is watched under that path too, so re-pointing it rebuilds.
+      def watch_alias(regenerator, key, target, resolved)
+        entry = regenerator.metadata[key]
+        return if entry.nil? || regenerator.disabled? || target == resolved
+
+        (entry[WATCH] ||= {})[target] ||= state(target)
       end
 
       # A file no page renders (a fragment, a layout) is re-added only by a
@@ -188,11 +308,13 @@ module Jekyll
 
       # The path itself (a symlink is not followed) and what it leads to, plus
       # readability: a chmod or a re-pointed link repairs a target without
-      # touching the mtime of the other.
+      # touching the mtime of the other. The real path tells apart two links
+      # to hard-linked copies, whose nested includes resolve differently.
       def state(path)
         link = File.lstat(path)
         target = File.exist?(path) ? File.stat(path) : nil
-        [link.mtime, link.ino, target&.mtime, target&.ino, File.readable?(path)]
+        real = target && File.realpath(path)
+        [link.mtime, link.ino, target&.mtime, target&.ino, File.readable?(path), real]
       rescue SystemCallError
         nil
       end
@@ -227,7 +349,13 @@ module Jekyll
 
       def clear_cache
         @carve_forgotten = nil
+        @carve_reports = nil
         super
+      end
+
+      # Include paths reported per [metadata key, page] during this build.
+      def carve_reports
+        @carve_reports ||= {}
       end
 
       def add_dependency(path, dependency)

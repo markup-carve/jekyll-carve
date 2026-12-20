@@ -660,6 +660,471 @@ RSpec.describe "Carve includes in a site build" do
     expect(output_aged?("dropdel.html")).to be(true)
   end
 
+  it "stops watching a missing include once a nested edit dropped its directive" do
+    write("nested.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
+    write("_includes/b.crv", "bee\n\n{{ leaf.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/b.crv", "bee alone\n")
+    touch_later("_includes/b.crv")
+    age_output("nested.html")
+    build({}, incremental: true)
+    expect(output_aged?("nested.html")).to be(false)
+    expect(output("nested.html")).to include("bee alone")
+    write("_includes/leaf.crv", "leaf arrived\n")
+    age_output("nested.html")
+    build({}, incremental: true)
+    expect(output_aged?("nested.html")).to be(true)
+    write("_includes/leaf.crv", "leaf edited\n")
+    touch_later("_includes/leaf.crv")
+    build({}, incremental: true)
+    expect(output_aged?("nested.html")).to be(true)
+  end
+
+  it "keeps a watch on a .crv layout a nested edit dropped as an include in the build that deleted it" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("_includes/b.crv", "bee\n\n{{ ../_layouts/plain.crv }}\n")
+    write("both.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/b.crv", "bee alone\n")
+    touch_later("_includes/b.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("both.html")).to match(/class="back".*bee alone/m)
+  end
+
+  it "keeps a watch on a deleted .crv layout once a later nested edit drops it as an include" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("_includes/b.crv", "bee\n\n{{ ../_layouts/plain.crv }}\n")
+    write("later.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\n{{ _includes/b.crv }}\n")
+    build({}, incremental: true)
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_includes/b.crv", "bee alone\n")
+    touch_later("_includes/b.crv")
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("later.html")).to match(/class="back".*bee alone/m)
+  end
+
+  it "keeps a symlink watch that moved between pages generated from one source" do
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
+    write("_includes/one.crv", "one\n\n{{ link.crv }}\n")
+    write("_includes/two.crv", "two\n")
+    write("moved.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    generator = Class.new(Jekyll::Generator) do
+      def generate(site)
+        original = site.pages.find { |page| page.name == "moved.crv" }
+        site.pages.delete(original)
+        %w[one two].each do |part|
+          page = Jekyll::Page.new(site, site.source, "", "moved.crv")
+          page.data["part"] = part
+          page.data["permalink"] = "/#{part}.html"
+          site.pages << page
+        end
+      end
+    end
+    begin
+      build({}, incremental: true)
+      write("_store/first.crv", "first body\n")
+      write("_includes/one.crv", "one\n")
+      write("_includes/two.crv", "two\n\n{{ link.crv }}\n")
+      touch_later("_includes/one.crv")
+      touch_later("_includes/two.crv")
+      build({}, incremental: true)
+      expect(output("two.html")).to include("first body")
+      write("_store/second.crv", "second body\n")
+      link = File.join(@dir, "src", "_includes", "link.crv")
+      File.delete(link)
+      File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+      build({}, incremental: true)
+      expect(output("two.html")).to include("second body")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
+  it "keeps a watch on a layout a nested fragment names in the build that deletes it" do
+    write("_layouts/shared.crv", "<main>{{ content }}</main>\n")
+    write("_includes/c.crv", "sea\n")
+    write("named.crv", "---\nlayout: shared\nrender_with_liquid: false\n---\n\n{{ _includes/c.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/c.crv", "sea\n\n{{ ../_layouts/shared.crv }}\n")
+    touch_later("_includes/c.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "shared.crv"))
+    build({}, incremental: true)
+    write("_includes/c.crv", "sea alone\n")
+    touch_later("_includes/c.crv")
+    build({}, incremental: true)
+    write("_layouts/shared.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("named.html")).to match(/class="back".*sea alone/m)
+  end
+
+  def with_variants(source, parts)
+    generator = Class.new(Jekyll::Generator) do
+      define_method(:generate) do |site|
+        original = site.pages.find { |page| page.name == source }
+        site.pages.delete(original)
+        parts.each do |name, part|
+          page = Jekyll::Page.new(site, site.source, "", source)
+          page.data["part"] = part
+          page.data["permalink"] = "/#{name}.html"
+          site.pages << page
+        end
+      end
+    end
+    yield
+  ensure
+    Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+  end
+
+  it "keeps a symlink watch a skipped page still reads" do
+    write("_store/first.crv", "first body\n")
+    link = File.join(@dir, "src", "_includes", "link.crv")
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), link)
+    write("_includes/viaone.crv", "one\n\n{{ link.crv }}\n")
+    write("_includes/plain.crv", "plain\n")
+    write("skip.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    parts = { "s1" => "viaone", "s2" => "viaone" }
+    with_variants("skip.crv", parts) do
+      build({}, incremental: true)
+      expect(output("s1.html")).to include("first body")
+      File.delete(link)
+      File.delete(File.join(@dir, "out", "s2.html"))
+      build({}, incremental: true)
+      parts["s2"] = "plain"
+      File.delete(File.join(@dir, "out", "s2.html"))
+      build({}, incremental: true)
+      write("_store/second.crv", "second body\n")
+      File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+      build({}, incremental: true)
+      expect(output("s1.html")).to include("second body")
+    end
+  end
+
+  it "keeps the watches of a generated page whose URL changed, as its output may come back" do
+    write("_includes/withleaf.crv", "bee\n\n{{ moved-leaf.crv }}\n")
+    write("renamed.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    parts = { "old" => "withleaf" }
+    with_variants("renamed.crv", parts) do
+      build({}, incremental: true)
+      parts.delete("old")
+      parts["new"] = "withleaf"
+      write("_includes/withleaf.crv", "bee alone\n")
+      touch_later("_includes/withleaf.crv")
+      build({}, incremental: true)
+      expect(output("new.html")).to include("bee alone")
+      metadata = Marshal.load(File.binread(File.join(@dir, "src", ".jekyll-metadata")))
+      entry = metadata[File.join(@dir, "src", "renamed.crv")]
+      expect(entry["carve_watch"]).to have_key(File.join(@dir, "src", "_includes", "moved-leaf.crv"))
+    end
+  end
+
+  it "watches a symlink include a nested fragment names again after dropping it" do
+    link = File.join(@dir, "src", "_includes", "relink.crv")
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), link)
+    write("_includes/holder.crv", "holder\n\n{{ relink.crv }}\n")
+    write("relinked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/holder.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/holder.crv", "holder alone\n")
+    touch_later("_includes/holder.crv")
+    build({}, incremental: true)
+    write("_store/first.crv", "first body\n")
+    write("_includes/holder.crv", "holder\n\n{{ relink.crv }}\n")
+    File.utime(File.mtime(link) + 20, File.mtime(link) + 20, File.join(@dir, "src", "_includes", "holder.crv"))
+    build({}, incremental: true)
+    expect(output("relinked.html")).to include("first body")
+    write("_store/second.crv", "second body\n")
+    File.delete(link)
+    File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+    build({}, incremental: true)
+    expect(output("relinked.html")).to include("second body")
+  end
+
+  it "keeps a watch on a layout missing from the start once a nested fragment drops it" do
+    write("_includes/d.crv", "dee\n\n{{ ../_layouts/absent.crv }}\n")
+    write("absent.crv", "---\nlayout: absent\nrender_with_liquid: false\n---\n\n{{ _includes/d.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/d.crv", "dee alone\n")
+    touch_later("_includes/d.crv")
+    build({}, incremental: true)
+    write("_layouts/absent.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("absent.html")).to match(/class="back".*dee alone/m)
+  end
+
+  it "keeps a watch when a skipped page's permalink names the same output" do
+    write("_includes/e.crv", "eee\n\n{{ spelled.crv }}\n")
+    write("spelled.crv", "---\n---\n\n{{ \"{{\" }} _includes/e.crv }}\n")
+    permalinks = ["/demo/"]
+    generator = Class.new(Jekyll::Generator) do
+      define_method(:generate) do |site|
+        site.pages.find { |page| page.name == "spelled.crv" }.data["permalink"] = permalinks.first
+      end
+    end
+    begin
+      build({}, incremental: true)
+      permalinks[0] = "/demo/index.html"
+      build({}, incremental: true)
+      write("_includes/spelled.crv", "spelled out\n")
+      build({}, incremental: true)
+      expect(output("demo/index.html")).to include("spelled out")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
+  it "keeps a watch on a missing layout reached through a symlinked layouts directory" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_shared"))
+    File.symlink(File.join(@dir, "src", "_shared"), File.join(@dir, "src", "_layouts"))
+    write("_includes/f.crv", "eff\n\n{{ ../_shared/absent2.crv }}\n")
+    write("shared.crv", "---\nlayout: absent2\nrender_with_liquid: false\n---\n\n{{ _includes/f.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/f.crv", "eff alone\n")
+    touch_later("_includes/f.crv")
+    build({}, incremental: true)
+    write("_shared/absent2.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("shared.html")).to match(/class="back".*eff alone/m)
+  end
+
+  it "keeps a watch on a missing layout behind a dangling layouts symlink" do
+    File.symlink(File.join(@dir, "src", "_later"), File.join(@dir, "src", "_layouts"))
+    write("_includes/g.crv", "gee\n\n{{ ../_later/plain3.crv }}\n")
+    write("dangling.crv", "---\nlayout: plain3\nrender_with_liquid: false\n---\n\n{{ _includes/g.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/g.crv", "gee alone\n")
+    touch_later("_includes/g.crv")
+    build({}, incremental: true)
+    write("_later/plain3.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("dangling.html")).to match(/class="back".*gee alone/m)
+  end
+
+  it "keeps the watches of skipped pages when the destination is reached through a symlink" do
+    write("_includes/h.crv", "aitch\n\n{{ later-h.crv }}\n")
+    write("desty.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/h.crv }}\n")
+    build({}, incremental: true)
+    File.symlink(File.join(@dir, "out"), File.join(@dir, "out-link"))
+    config = Jekyll.configuration(
+      "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out-link"),
+      "quiet" => true, "carve" => { "includes" => true }
+    )
+    Jekyll::Site.new(config).process
+    write("_includes/later-h.crv", "later aitch\n")
+    build({}, incremental: true)
+    expect(output("desty.html")).to include("later aitch")
+  end
+
+  it "builds incrementally beside a static .crv file in a collection" do
+    write("_notes/static.crv", "plain text, no front matter\n")
+    build({}, incremental: true)
+    expect { build({}, incremental: true) }.not_to raise_error
+  end
+
+  it "keeps a watch on a missing layout in a layouts subdirectory" do
+    write("_includes/k.crv", "kay\n\n{{ ../_layouts/parts/absent4.crv }}\n")
+    write("subdir.crv", "---\nlayout: parts/absent4\nrender_with_liquid: false\n---\n\n{{ _includes/k.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/k.crv", "kay alone\n")
+    touch_later("_includes/k.crv")
+    build({}, incremental: true)
+    write("_layouts/parts/absent4.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("subdir.html")).to match(/class="back".*kay alone/m)
+  end
+
+  it "keeps a watch on a missing layout an include symlink names under another name" do
+    File.symlink(File.join(@dir, "src", "_layouts", "absent5.crv"), File.join(@dir, "src", "_includes", "lay.crv"))
+    write("_includes/m.crv", "em\n\n{{ lay.crv }}\n")
+    write("aliaslay.crv", "---\nlayout: absent5\nrender_with_liquid: false\n---\n\n{{ _includes/m.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/m.crv", "em alone\n")
+    touch_later("_includes/m.crv")
+    build({}, incremental: true)
+    write("_layouts/absent5.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("aliaslay.html")).to match(/class="back".*em alone/m)
+  end
+
+  it "keeps a watch on a missing layout reached through a symlinked include directory" do
+    File.symlink(File.join(@dir, "src", "_layouts", "parts"), File.join(@dir, "src", "_includes", "theme"))
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts", "parts"))
+    write("_includes/n.crv", "en\n\n{{ theme/absent6.crv }}\n")
+    write("viadir.crv", "---\nlayout: parts/absent6\nrender_with_liquid: false\n---\n\n{{ _includes/n.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/n.crv", "en alone\n")
+    touch_later("_includes/n.crv")
+    build({}, incremental: true)
+    write("_layouts/parts/absent6.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("viadir.html")).to match(/class="back".*en alone/m)
+  end
+
+  it "builds over a dangling include symlink whose target starts with a tilde" do
+    File.symlink("~nobodyhere/file.crv", File.join(@dir, "src", "_includes", "tilde.crv"))
+    write("_includes/p.crv", "pee\n\n{{ tilde.crv }}\n")
+    write("tilded.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/p.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/p.crv", "pee alone\n")
+    touch_later("_includes/p.crv")
+    expect { build({}, incremental: true) }.not_to raise_error
+    expect(output("tilded.html")).to include("pee alone")
+  end
+
+  it "keeps a layout watch whose symlink target climbs out of another symlink" do
+    FileUtils.mkdir_p(File.join(@dir, "src", "_layouts", "parts", "assets"))
+    File.symlink(File.join(@dir, "src", "_layouts", "parts", "assets"), File.join(@dir, "src", "_includes", "theme2"))
+    File.symlink("theme2/../absent7.crv", File.join(@dir, "src", "_includes", "lay7.crv"))
+    write("_includes/q.crv", "queue\n\n{{ lay7.crv }}\n")
+    write("climb.crv", "---\nlayout: parts/absent7\nrender_with_liquid: false\n---\n\n{{ _includes/q.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/q.crv", "queue alone\n")
+    touch_later("_includes/q.crv")
+    build({}, incremental: true)
+    write("_layouts/parts/absent7.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("climb.html")).to match(/class="back".*queue alone/m)
+  end
+
+  it "builds over a dangling include symlink whose target is not valid UTF-8" do
+    File.symlink("bad-\xFF.crv".b, File.join(@dir, "src", "_includes", "badname.crv"))
+    write("_includes/r.crv", "are\n\n{{ badname.crv }}\n")
+    write("badlink.crv", "---\nlayout: nolayout\nrender_with_liquid: false\n---\n\n{{ _includes/r.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/r.crv", "are alone\n")
+    touch_later("_includes/r.crv")
+    expect { build({}, incremental: true) }.not_to raise_error
+  end
+
+  it "keeps the watches of one destination when another one is built" do
+    write("twodest.crv", "---\n---\n\ntee\n\n{% if site.with_leaf %}{{ \"{{\" }} _includes/dest-leaf.crv }}{% endif %}\n")
+    config = lambda do |dest, with_leaf|
+      Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, dest),
+        "quiet" => true, "with_leaf" => with_leaf, "carve" => { "includes" => true }
+      )
+    end
+    Jekyll::Site.new(config.call("out", true)).process
+    Jekyll::Site.new(config.call("out2", false)).process
+    write("_includes/dest-leaf.crv", "dest leaf\n")
+    Jekyll::Site.new(config.call("out", true)).process
+    expect(output("twodest.html")).to include("dest leaf")
+  end
+
+  it "rebuilds a page once a directory symlink moves to hard-linked copies of its include" do
+    write("_a/shared.crv", "shared\n\n{{ leaf.crv }}\n")
+    write("_a/leaf.crv", "leaf from a\n")
+    write("_b/leaf.crv", "leaf from b\n")
+    File.link(File.join(@dir, "src", "_a", "shared.crv"), File.join(@dir, "src", "_b", "shared.crv"))
+    lib = File.join(@dir, "src", "_includes", "lib")
+    File.symlink(File.join(@dir, "src", "_a"), lib)
+    write("hardlinked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/lib/shared.crv }}\n")
+    build({}, incremental: true)
+    expect(output("hardlinked.html")).to include("leaf from a")
+    File.delete(lib)
+    File.symlink(File.join(@dir, "src", "_b"), lib)
+    build({}, incremental: true)
+    expect(output("hardlinked.html")).to include("leaf from b")
+  end
+
+  it "keeps watching a repaired symlink include once it resolves" do
+    File.symlink(File.join(@dir, "src", "_store", "first.crv"), File.join(@dir, "src", "_includes", "link.crv"))
+    write("linked.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/link.crv }}\n")
+    build({}, incremental: true)
+    write("_store/first.crv", "first body\n")
+    build({}, incremental: true)
+    expect(output("linked.html")).to include("first body")
+    write("_store/second.crv", "second body\n")
+    link = File.join(@dir, "src", "_includes", "link.crv")
+    File.delete(link)
+    File.symlink(File.join(@dir, "src", "_store", "second.crv"), link)
+    build({}, incremental: true)
+    expect(output("linked.html")).to include("second body")
+  end
+
+  it "rebuilds a document of a collection named documents once its missing include appears" do
+    write("_documents/doc.crv", "---\nrender_with_liquid: false\n---\n\n{{ ../_includes/late.crv }}\n")
+    config = lambda do
+      Jekyll.configuration(
+        "incremental" => true, "source" => File.join(@dir, "src"), "destination" => File.join(@dir, "out"),
+        "quiet" => true, "collections" => { "documents" => { "output" => true } }, "carve" => { "includes" => true }
+      )
+    end
+    Jekyll::Site.new(config.call).process
+    write("_includes/late.crv", "late body\n")
+    Jekyll::Site.new(config.call).process
+    expect(output("documents/doc.html")).to include("late body")
+  end
+
+  it "rebuilds a page each time an include it still names comes back" do
+    write("returns.crv", "---\nrender_with_liquid: false\n---\n\n{{ _includes/comes.crv }}\n")
+    build({}, incremental: true)
+    write("_includes/comes.crv", "here once\n")
+    build({}, incremental: true)
+    expect(output("returns.html")).to include("here once")
+    File.delete(File.join(@dir, "src", "_includes", "comes.crv"))
+    build({}, incremental: true)
+    build({}, incremental: true)
+    write("_includes/comes.crv", "here again\n")
+    build({}, incremental: true)
+    expect(output("returns.html")).to include("here again")
+  end
+
+  it "keeps a watch another page from the same source still reports" do
+    write("_includes/one.crv", "first fragment\n\n{{ leaf.crv }}\n")
+    write("_includes/two.crv", "second fragment\n")
+    write("variant.crv", "---\n---\n\n{{ \"{{\" }} _includes/{{ page.part }}.crv }}\n")
+    generator = Class.new(Jekyll::Generator) do
+      def generate(site)
+        original = site.pages.find { |page| page.name == "variant.crv" }
+        site.pages.delete(original)
+        %w[one two].each do |part|
+          page = Jekyll::Page.new(site, site.source, "", "variant.crv")
+          page.data["part"] = part
+          page.data["permalink"] = "/#{part}.html"
+          site.pages << page
+        end
+      end
+    end
+    begin
+      build({}, incremental: true)
+      File.delete(File.join(@dir, "out", "two.html"))
+      build({}, incremental: true)
+      expect(output("two.html")).to include("second fragment")
+      write("_includes/leaf.crv", "leaf arrived\n")
+      build({}, incremental: true)
+      expect(output("one.html")).to include("leaf arrived")
+    ensure
+      Jekyll::Generator.instance_variable_get(:@children).delete(generator)
+    end
+  end
+
+  it "rebuilds a page whose .crv layout comes back after older metadata was rendered once" do
+    write("_layouts/plain.crv", "<main>{{ content }}</main>\n")
+    write("_includes/part.crv", "part\n")
+    write("migrated.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nfirst\n\n{{ _includes/part.crv }}\n")
+    build({}, incremental: true)
+    metadata_file = File.join(@dir, "src", ".jekyll-metadata")
+    metadata = Marshal.load(File.binread(metadata_file))
+    metadata.each_value { |entry| %w[carve_targets carve_watch].each { |field| entry.delete(field) } }
+    File.binwrite(metadata_file, Marshal.dump(metadata))
+    write("_includes/part.crv", "part edited\n")
+    touch_later("_includes/part.crv")
+    build({}, incremental: true)
+    expect(output("migrated.html")).to include("part edited")
+    write("migrated.crv", "---\nlayout: plain\nrender_with_liquid: false\n---\n\nsecond\n\n{{ _includes/part.crv }}\n")
+    touch_later("migrated.crv")
+    File.delete(File.join(@dir, "src", "_layouts", "plain.crv"))
+    build({}, incremental: true)
+    write("_layouts/plain.crv", "<main class=\"back\">{{ content }}</main>\n")
+    build({}, incremental: true)
+    expect(output("migrated.html")).to match(/class="back".*second/m)
+  end
+
   it "leaves a missing tilde include literal" do
     write("tilde.crv", "---\nrender_with_liquid: false\n---\n\n{{ ~nobody-here.crv }}\n")
     build({}, incremental: true)
