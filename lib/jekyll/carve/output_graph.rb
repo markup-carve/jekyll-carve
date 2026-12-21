@@ -213,7 +213,7 @@ module Jekyll
         [[renderer, snapshot["renderer"]], [@selection, snapshot["layouts"]]].any? do |selection, inputs|
           inputs.any? do |name, prior|
             current = selection.inputs([name])[name]
-            current && !current.eql?(prior)
+            !current.eql?(prior)
           end
         end
       end
@@ -247,7 +247,7 @@ module Jekyll
         initial = snapshot["renderer"]
         layouts = document.respond_to?(:renderer) ? document.renderer.layouts : @site.layouts
         renderer = layouts.equal?(@site.layouts) ? @selection : LayoutSelection.new(@site, layouts)
-        !renderer.inputs(initial.keys).eql?(initial)
+        !@site.carve_renderer_inputs(snapshot, renderer).eql?(initial)
       end
 
       def propagate(pending)

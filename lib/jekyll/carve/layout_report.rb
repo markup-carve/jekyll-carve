@@ -7,14 +7,18 @@ module Jekyll
     # Keep the filter for missing entries with the map that the reader
     # returned. Hash#replace otherwise leaves the old map's attributes intact.
     module ReaderMap
-      attr_accessor :carve_reads, :carve_writes, :carve_enumerated
+      class Reads < Set
+        attr_accessor :enumerated
+      end
+
+      attr_accessor :carve_reads, :carve_writes
 
       %i[keys values each each_pair each_key each_value map find
          to_a to_h size length empty? value? has_value? any? all? none? one?
          key rassoc invert flatten compact transform_keys transform_values except].each do |method|
         define_method(method) do |*args, &block|
           if @carve_reads
-            @carve_enumerated = true
+            @carve_reads.enumerated = true
             @carve_reads.merge(Hash.instance_method(:keys).bind_call(self))
           end
           super(*args, &block)
@@ -22,6 +26,7 @@ module Jekyll
       end
 
       def delete(name, &block)
+        @carve_reads&.add(name) unless @carve_writes&.include?(name)
         @carve_writes&.add(name)
         super
       end
@@ -55,7 +60,12 @@ module Jekyll
       end
 
       def dup
-        super.extend(ReaderMap)
+        super.extend(ReaderMap).tap { |copy| copy.carve_writes = @carve_writes&.dup }
+      end
+
+      def initialize_clone(original, **options)
+        super
+        @carve_writes = @carve_writes&.dup
       end
 
       def replace(other)
@@ -64,7 +74,10 @@ module Jekyll
       end
 
       def merge!(*maps, &block)
-        maps.each { |map| @carve_writes&.merge(map.keys) }
+        maps.each do |map|
+          @carve_reads&.merge(map.keys.reject { |key| @carve_writes.include?(key) }) if block
+          @carve_writes&.merge(map.keys)
+        end
         filters = [@carve_layout_filter] + maps.filter_map { |map| map.instance_variable_get(:@carve_layout_filter) }
         super.tap { @carve_layout_filter = filters.flatten.uniq }
       end
@@ -269,10 +282,17 @@ module Jekyll
           record.key?("source") && [true, false].include?(record["safe"]) &&
           enumeration?(record) && record.key?("filter") && (record["filter"].nil? || filter?(record["filter"])) &&
           MAPS.all? { |field| record[field].is_a?(Hash) } &&
-          selections?(record["renderer"]) && selections?(record["layouts"]) &&
+          requested?(record) && selections?(record["renderer"]) && selections?(record["layouts"]) &&
           coverage?(record) && paths?(record["producers"]) && resolutions?(record["resolutions"]) &&
           readers?(record["later_readers"]) &&
           %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
+      end
+
+      def self.requested?(record)
+        return false unless record.key?("requested") && record.key?("raw")
+
+        name = record["requested"]
+        name.nil? || name == "none" || (name.is_a?(String) && record["renderer"].key?(name))
       end
 
       def self.enumeration?(record)
@@ -441,7 +461,7 @@ module Jekyll
           "raw" => @raw, "indirect" => indirect, "resolutions" => @resolutions,
           "source" => @entry["mtime"], "includes" => direct,
           "upstream" => @external.coverage(paths),
-          "requested" => @requested, "renderer" => @initial,
+          "requested" => @requested, "renderer" => @initial, "local" => @local,
           "layouts" => @inputs, "layout_files" => @files
         }
       end
@@ -501,6 +521,7 @@ module Jekyll
           @later_readers[@name] = [rules, self.class.reader_files(site, @name, rules)]
         end
         if local && first && !(@liquid_data && @raw.eql?(@name))
+          @local = @name
           @initial.merge!(site.carve_original_inputs([@name]))
         elsif first
           @initial.merge!(site.carve_initial_inputs([@name]))

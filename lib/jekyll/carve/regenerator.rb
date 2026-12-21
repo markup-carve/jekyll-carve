@@ -638,7 +638,7 @@ module Jekyll
         # A render hook may have supplied the layout. Check those names
         # against today's reader before the hook has had a chance to run.
         initial = snapshot["renderer"]
-        return true unless initial && initial.eql?(site.carve_initial_inputs(initial.keys))
+        return true unless initial && initial.eql?(site.carve_renderer_inputs(snapshot))
 
         layouts = snapshot["layouts"]
         return true unless layouts && layouts.eql?(site.carve_layout_inputs(layouts.keys))

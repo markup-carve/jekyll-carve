@@ -135,4 +135,71 @@ RSpec.describe "Incremental layout inputs" do
     site("liquid_override_spec" => true, "exclude" => ["a.md"]).process
     expect(File.read(File.join(@out, "z.html"))).not_to include("original")
   end
+
+  %w[delete copy frozen merge].each do |method|
+    it "observes layout selection through a #{method} operation" do
+      Jekyll::Hooks.register :site, :pre_render do |current, _|
+        current.layouts.freeze if current.config["observed_map_spec"] == "frozen"
+      end
+      Jekyll::Hooks.register :pages, :pre_render do |page|
+        next unless page.site.config["observed_map_spec"] == method
+
+        layouts = page.site.layouts
+        case method
+        when "delete"
+          layouts["base"] = layouts.delete("preferred") || layouts["fallback"]
+        when "merge"
+          layouts.merge!("preferred" => layouts["fallback"]) { |_, old, _| old }
+          layouts["base"] = layouts["preferred"]
+        when "copy"
+          page.data["layout"] = layouts.dup.keys.include?("preferred") ? "preferred" : "fallback"
+        when "frozen"
+          page.data["layout"] = layouts.key?("preferred") ? "preferred" : "fallback"
+        end
+      end
+      write("pg.crv", "---\nlayout: base\n---\nhello")
+      write("_layouts/fallback.html", "<aside>{{ content }}</aside>")
+      site("observed_map_spec" => method).process
+      write("_layouts/preferred.html", "<main>{{ content }}</main>")
+      site("observed_map_spec" => method).process
+      expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+    end
+  end
+
+  it "replays only the edited page among independent local aliases" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["independent_spec"]
+
+      page.site.layouts["base"] = page.site.layouts[page.name.split(".").first]
+    end
+    10.times do |i|
+      write("p#{i}.crv", "---\nlayout: base\n---\nhello")
+      write("_layouts/p#{i}.html", "<main>{{ content }}</main>")
+    end
+    site("independent_spec" => true).process
+    write("p0.crv", "---\nlayout: base\n---\nupdated")
+    current = site("independent_spec" => true)
+    current.process
+    expect(current.pages.select(&:output).map(&:name)).to eq(["p0.crv"])
+    entry = current.regenerator.metadata.fetch(current.in_source_dir("p0.crv"))
+    record = entry.fetch("carve_outputs").values.first
+    expect(Jekyll::Carve::OutputSnapshot.valid?(record.merge("renderer" => {}))).to be(false)
+  end
+
+  it "replays a fallback supplier after a layout disappears" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["lost_preferred_spec"]
+
+      layouts = page.site.layouts
+      layouts["fallback"] = layouts["plain"] if page.name == "a.md"
+      page.data["layout"] = layouts.key?("preferred") ? "preferred" : "fallback" if page.name == "z.crv"
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("_layouts/preferred.html", "<aside>{{ content }}</aside>")
+    write("z.crv", "---\n---\nhello")
+    site("lost_preferred_spec" => true).process
+    site("lost_preferred_spec" => true, "exclude" => ["preferred.html"]).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
 end

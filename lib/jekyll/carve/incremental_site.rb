@@ -36,6 +36,12 @@ module Jekyll
         @carve_effective.inputs(names)
       end
 
+      def carve_renderer_inputs(snapshot, selection = @carve_initial)
+        choices = selection.inputs(snapshot["renderer"].keys)
+        choices.merge!(carve_original_inputs([snapshot["local"]])) unless snapshot["local"].nil?
+        choices
+      end
+
       def carve_initial_inputs(names)
         @carve_initial.inputs(names)
       end
@@ -92,10 +98,9 @@ module Jekyll
           @carve_before = @carve_signature ||= carve_layout_signature
           layouts.extend(ReaderMap) if layouts.instance_of?(Hash) && !layouts.frozen? && !layouts.is_a?(ReaderMap)
           @carve_observed_map = layouts
-          @carve_reads = Set.new
+          @carve_reads = ReaderMap::Reads.new
           @carve_writes = Set.new
           if layouts.respond_to?(:carve_reads=) && !layouts.frozen?
-            layouts.carve_enumerated = false
             layouts.carve_reads = @carve_reads
             layouts.carve_writes = @carve_writes
           end
@@ -107,7 +112,7 @@ module Jekyll
       end
 
       def carve_enumerated?
-        @carve_observed_map.respond_to?(:carve_enumerated) && @carve_observed_map.carve_enumerated
+        @carve_reads.enumerated
       end
 
       def carve_dependency(key, path)
@@ -269,7 +274,12 @@ module Jekyll
         @carve_selection = @carve_original.dup if @carve_selection.equal?(@carve_original)
         @carve_selection.refresh(layouts, changed)
         changed.each { |name| @carve_producers[name] = String.new(source) }
-        entry["carve_layout_names"] = changed.map { |name| LayoutSelection.key(name) }.compact if entry
+        if entry
+          # Locally consumed aliases have explicit producer edges if another
+          # output uses them. Do not replay all local overrides on every edit.
+          local = @carve_reports[@carve_document]&.rules&.keys || []
+          entry["carve_layout_names"] = (changed - local).map { |name| LayoutSelection.key(name) }.compact
+        end
         true
       end
 
@@ -317,6 +327,8 @@ module Jekyll
       end
 
       def carve_hook_inputs
+        return if @carve_observed_map.frozen? || !@carve_observed_map.is_a?(ReaderMap)
+
         names = @carve_reads.to_a.compact
         keys = names.map { |name| LayoutSelection.key(name) }
         carve_layout_inputs(keys) unless keys.include?(nil)
