@@ -25,6 +25,7 @@ module Jekyll
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
+        check_competing_writers unless @owners.empty?
         @tracked.each do |key, pairs|
           pairs.each do |snapshot, _|
             snapshot.fetch("upstream", {}).each do |source, prior|
@@ -85,6 +86,23 @@ module Jekyll
       end
 
       private
+
+      # Jekyll writes pages, static files and collection documents in order.
+      # If a Carve source competes for a path, run all writers in that order.
+      def check_competing_writers
+        @site.each_site_file do |document|
+          next if @document_paths.key?(document)
+
+          copy = document.clone(freeze: false)
+          copy.instance_variable_set(:@renderer, nil)
+          copy.instance_variable_set(:@destination, nil)
+          owner = @owners[IncludeEdges.output_path(copy, @site.dest)]
+          next unless owner
+
+          @stale.add(owner)
+          @site.regenerator.carve_pending[document] = true
+        end
+      end
 
       def collect(key, document)
         outputs = @site.regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)

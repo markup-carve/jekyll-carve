@@ -572,7 +572,7 @@ module Jekyll
       # build, before any render hook or Liquid registers edges.
       def regenerate?(document)
         result = super
-        if document.is_a?(StaticFile) && site.carve_retry?
+        if document.is_a?(StaticFile) && (site.carve_retry? || carve_pending.key?(document))
           # StaticFile also caches mtimes at whole-second precision.
           document.class.mtimes.delete(document.path)
           return true
@@ -650,6 +650,8 @@ module Jekyll
       end
 
       def add_dependency(path, dependency)
+        path = String.new(path) if path.is_a?(String) && !path.instance_of?(String)
+        dependency = String.new(dependency) if dependency.is_a?(String) && !dependency.instance_of?(String)
         site.carve_dependency(path, dependency) unless disabled?
         IncludeEdges.refresh(self, dependency) unless disabled?
         super

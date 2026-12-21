@@ -141,6 +141,7 @@ module Jekyll
       def render_regenerated(document, payload)
         unless regenerator.disabled?
           @carve_external.before_documents
+          carve_graph
           converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
           @carve_other_document = !converter
           return super unless converter

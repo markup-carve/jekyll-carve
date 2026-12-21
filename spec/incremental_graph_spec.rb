@@ -475,4 +475,62 @@ RSpec.describe "Incremental dependencies across renders" do
     site("extra_filter_spec" => true, "exclude" => ["*.html", "default.html"]).process
     expect(File.read(output)).not_to include("<main>")
   end
+
+  it "keeps the later reader when its exclusions temporarily match" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["matching_filter_spec"]
+
+      page.site.exclude = page.site.exclude - ["*.html"]
+      page.renderer.layouts = Jekyll::LayoutReader.new(page.site).read
+    end
+    write("pg.crv", "---\nlayout: default\n---\nhello\n")
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    ["*.html", "default.html", "*.html"].each do |rule|
+      site("matching_filter_spec" => true, "exclude" => [rule]).process
+      expect(File.read(File.join(@out, "pg.html")).include?("<main>")).to eq(rule == "*.html")
+    end
+  end
+
+  ["pg.html", "pg.md"].each do |other|
+    it "retains write order when #{other} competes with a Carve page" do
+      write("pg.crv", "---\n---\ncarved\n")
+      write(other, other == "pg.html" ? "static" : "---\n---\nmarkdown\n")
+      site.process
+      output = File.join(@out, "pg.html")
+      first = File.read(output)
+      2.times do
+        site.process
+        expect(File.read(output)).to eq(first)
+      end
+    end
+  end
+
+  it "observes an upstream source returning after exclusion" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["returning_spec"] && page.name == "pg.crv"
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("pg.crv"), page.site.in_source_dir("z.crv"))
+      page.content = page.site.pages.map(&:name).include?("z.crv") ? "visible" : "missing"
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("z.crv", "---\n---\nother\n")
+    [[], ["z.crv"], []].each do |excluded|
+      site("returning_spec" => true, "exclude" => excluded.dup).process
+      expect(File.read(File.join(@out, "pg.html"))).to include(excluded.empty? ? "visible" : "missing")
+    end
+  end
+
+  it "stores plain paths for registrations made with anonymous string subclasses" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["anonymous_path_spec"]
+
+      path = Class.new(String).new(current.in_source_dir("_custom/data"))
+      current.regenerator.add_dependency(current.in_source_dir("pg.crv"), path)
+    end
+    write("pg.crv", "---\n---\nhello\n")
+    write("_custom/data", "data")
+    2.times { site("anonymous_path_spec" => true).process }
+  end
 end

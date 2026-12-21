@@ -106,15 +106,15 @@ module Jekyll
         key = path.respond_to?(:to_path) ? path.to_path : path
         return unless key.is_a?(String)
 
-        @metadata_keys[key] = path unless path.is_a?(String)
+        key = String.new(key) unless key.instance_of?(String)
+        @metadata_keys[key] = path unless path.instance_of?(String)
         key
       end
 
       def coverage(paths)
         graph = @regenerator.site.carve_graph
         paths.each_with_object({}) do |path, known|
-          current = graph.paths(path)
-          known[path] = current if current || @active.key?(path)
+          known[path] = graph.paths(path)
         end
       end
 
@@ -260,7 +260,7 @@ module Jekyll
         direct, indirect = @external.observations(@key, @dependencies, @files)
         paths = direct.keys | indirect.keys | @files.keys
         {
-          "filter" => @late_reader ? @reader : nil,
+          "filter" => @rules.empty? ? nil : @reader,
           "registrations" => paths.to_h { |path| [path, @external.initial(path)] },
           "destination" => destination, "registered" => @external.initial(@key),
           "raw" => @raw, "indirect" => indirect, "resolutions" => @resolutions,
@@ -281,7 +281,6 @@ module Jekyll
         end
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
-        @late_reader = true if @rules[@name] && @rules[@name] != @reader
         if first
           @initial.merge!(site.carve_initial_inputs([@name]))
         else
@@ -291,7 +290,6 @@ module Jekyll
 
       def use(site, layout)
         @rules[@name] = layout.instance_variable_get(:@carve_layout_filter) || @rules[@name] if @name
-        @late_reader = true if @rules[@name] && @rules[@name] != @reader
         path, seen = layout.instance_variable_get(:@carve_read_state)
         if path
           @files[path] = site.carve_layout_state(path, seen)
