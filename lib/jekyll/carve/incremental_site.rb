@@ -24,6 +24,7 @@ module Jekyll
         @carve_producers = {}
         @carve_supplier_records = {}
         @carve_replayed = false
+        @carve_inspected = false
         @carve_original = @carve_selection = nil
         @carve_signature = nil
         @carve_fingerprints = {}.compare_by_identity
@@ -59,7 +60,12 @@ module Jekyll
       def carve_post_render_output(document)
         return unless @carve_post_render && !@carve_replaying && @carve_skipped.key?(document)
 
-        carve_graph.final_destinations
+        if @carve_inspected
+          carve_graph.check_destination(document)
+        else
+          @carve_inspected = true
+          carve_graph.final_destinations
+        end
         carve_replay_writers unless @carve_replay.empty?
       end
 

@@ -687,4 +687,57 @@ RSpec.describe "Incremental layout inputs" do
       expect(File.read(File.join(@out, "z.html"))).to include("second first")
     end
   end
+
+  it "restores an earlier supplier when an override stops assigning" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["override_stop_spec"] && page.data["pick"]
+
+      page.site.layouts["base"] = page.site.layouts[page.data["pick"]]
+    end
+    write("a.md", "---\npick: plain\n---\nproducer")
+    write("b.md", "---\npick: fancy\n---\noverride")
+    write("z.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("_layouts/fancy.html", "<aside>{{ content }}</aside>")
+    site("override_stop_spec" => true).process
+    write("b.md", "---\n---\ndisabled")
+    site("override_stop_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "propagates site registrations through intermediate files" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["indirect_footer_spec"]
+
+      page = current.pages.first
+      input = current.in_source_dir("_preferred")
+      input = current.in_source_dir("_fallback") unless File.file?(input)
+      middle = current.in_source_dir("_settings")
+      current.regenerator.add_dependency(current.in_source_dir(page.relative_path), middle)
+      current.regenerator.add_dependency(middle, input)
+      page.output += File.read(input) if page.output
+    end
+    write("pg.crv", "---\n---\nhello")
+    write("_settings", "config")
+    write("_fallback", "old")
+    site("indirect_footer_spec" => true).process
+    write("_preferred", "new")
+    site("indirect_footer_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to match(/hello.*new\z/m)
+  end
+
+  it "batches competing path checks when a plugin inspects skipped pages" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      current.pages.map(&:output) if current.config["batch_inspection_spec"]
+    end
+    50.times { |index| write("pg#{index}.crv", "---\n---\nhello") }
+    site.process
+    checks = 0
+    allow_any_instance_of(Jekyll::Carve::OutputGraph).to receive(:final_destinations).and_wrap_original do |original|
+      checks += 1
+      original.call
+    end
+    site("batch_inspection_spec" => true).process
+    expect(checks).to eq(2)
+  end
 end

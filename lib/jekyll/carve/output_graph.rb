@@ -48,13 +48,7 @@ module Jekyll
         end
         @suppliers.each_value { |sources| @producers.merge(sources) } if @recheck_suppliers || !@changed.empty?
         replay_local_suppliers unless @local_suppliers.empty?
-        pending = @producers.to_a
-        until pending.empty?
-          inputs = @prerequisites[pending.pop]
-          next unless OutputSnapshot.paths?(inputs)
-
-          inputs.each { |path| pending << path if @producers.add?(path) }
-        end
+        expand_producers
         propagate(@changed.to_a)
       end
 
@@ -71,11 +65,13 @@ module Jekyll
       end
 
       def late_registration(key, path)
-        @tracked[key]&.each do |snapshot, document|
-          next if snapshot["includes"].key?(path) || snapshot["layout_files"].key?(path)
+        ([key] + @consumers.fetch(key, [])).uniq.each do |source|
+          @tracked[source]&.each do |snapshot, document|
+            next if snapshot["upstream"].key?(path)
 
-          @site.carve_require_writer(document)
-          changed(key)
+            @site.carve_require_writer(document)
+            changed(source)
+          end
         end
       end
 
@@ -162,6 +158,24 @@ module Jekyll
       end
 
       private
+
+      def expand_producers
+        pending = @producers.to_a
+        visited = Set.new
+        until pending.empty?
+          source = pending.pop
+          inputs = @prerequisites.fetch(source, []).dup
+          @supplier_records.fetch(source, []).each do |record|
+            record["names"].each do |name|
+              next unless visited.add?(name)
+
+              inputs.concat(@suppliers.fetch(name, []))
+              inputs.concat(@local_suppliers.fetch(name, []))
+            end
+          end
+          inputs.each { |path| pending << path if @producers.add?(path) }
+        end
+      end
 
       def index_supplier(source, record)
         unless record.is_a?(Hash) && OutputSnapshot.enumeration?(record) && OutputSnapshot.paths?(record["inputs"]) &&
