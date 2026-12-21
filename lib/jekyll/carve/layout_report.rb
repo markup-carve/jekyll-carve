@@ -76,6 +76,7 @@ module Jekyll
       def select(&block)
         return super unless block
 
+        keys if @carve_reads
         retain_filter(super)
       end
       alias filter select
@@ -83,6 +84,7 @@ module Jekyll
       def reject(&block)
         return super unless block
 
+        keys if @carve_reads
         retain_filter(super)
       end
 
@@ -274,8 +276,11 @@ module Jekyll
       def self.coverage?(record)
         upstream = record["upstream"]
         inputs = record["includes"].keys | record["indirect"].keys | record["layout_files"].keys
+        registrations = record["registrations"]
+        return false unless paths?(record["registered"]) && registrations.size == inputs.size
+
         upstream.size == inputs.size && inputs.all? do |path|
-          upstream.key?(path) && (upstream[path].nil? || paths?(upstream[path]))
+          paths?(registrations[path]) && upstream.key?(path) && (upstream[path].nil? || paths?(upstream[path]))
         end
       end
 
@@ -443,7 +448,7 @@ module Jekyll
 
       def hook_inputs(site)
         if site.carve_enumerated?
-          @enumerated = site.layouts.keys.map { |name| LayoutSelection.key(name) }
+          @enumerated = site.carve_enumerated_keys.map { |name| LayoutSelection.key(name) }
           @incomplete = true if @enumerated.include?(nil)
         end
         inputs = site.carve_hook_inputs

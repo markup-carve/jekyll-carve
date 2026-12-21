@@ -194,7 +194,7 @@ module Jekyll
         if !@suppliers.empty? && !@recheck_suppliers
           @recheck_suppliers = !OutputSnapshot.valid?(snapshot) ||
             snapshot["requested"] != requested&.to_s || snapshot["source"] != @site.carve_file_state(key)&.at(2) ||
-            missing_layout_available?(snapshot, document) ||
+            supplier_inputs_changed?(snapshot, document) ||
             snapshot["layout_files"].any? { |file, prior| !@site.carve_file_state(file).eql?(prior) }
         end
         unless OutputSnapshot.valid?(snapshot) && snapshot["destination"] == @destination
@@ -207,10 +207,15 @@ module Jekyll
         track(key, document, snapshot)
       end
 
-      def missing_layout_available?(snapshot, document)
+      def supplier_inputs_changed?(snapshot, document)
         initial = document.respond_to?(:renderer) ? document.renderer.layouts : @site.layouts
-        snapshot["renderer"].any? { |name, prior| prior.nil? && initial.key?(name) } ||
-          snapshot["layouts"].any? { |name, prior| prior.nil? && @site.layouts.key?(name) }
+        renderer = initial.equal?(@site.layouts) ? @selection : LayoutSelection.new(@site, initial)
+        [[renderer, snapshot["renderer"]], [@selection, snapshot["layouts"]]].any? do |selection, inputs|
+          inputs.any? do |name, prior|
+            current = selection.inputs([name])[name]
+            current && !current.eql?(prior)
+          end
+        end
       end
 
       def track(key, document, snapshot)

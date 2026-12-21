@@ -102,6 +102,10 @@ module Jekyll
         end
       end
 
+      def carve_enumerated_keys
+        @carve_before.keys
+      end
+
       def carve_enumerated?
         @carve_observed_map.respond_to?(:carve_enumerated) && @carve_observed_map.carve_enumerated
       end
@@ -245,13 +249,14 @@ module Jekyll
         unless @carve_observed_map.equal?(layouts) && layouts.is_a?(ReaderMap) && !layouts.frozen?
           names.merge(@carve_before.keys).merge(layouts.keys)
         end
-        changed = names.reject do |name|
-          identity = carve_layout_identity(layouts[name]) if layouts.key?(name)
-          next true if @carve_before[name].eql?(identity)
+        names.to_a.each do |name|
+          prior = @carve_before[name]
+          next unless prior && layouts[name].object_id == prior.first
+          next if prior.eql?(carve_layout_identity(layouts[name]))
 
-          identity ? @carve_signature[name] = identity : @carve_signature.delete(name)
-          false
+          names.merge(@carve_aliases.fetch(prior.first))
         end
+        changed = names.select { |name| carve_update_identity(name) }
         if changed.empty?
           regenerator.metadata[source]&.delete("carve_layout_names")
           return false
@@ -278,7 +283,24 @@ module Jekyll
       end
 
       def carve_layout_signature
+        @carve_aliases = Hash.new { |aliases, id| aliases[id] = Set.new }
+        layouts.each { |name, layout| @carve_aliases[layout.object_id].add(name) }
         layouts.transform_values { |layout| carve_layout_identity(layout) }
+      end
+
+      def carve_update_identity(name)
+        prior = @carve_signature[name]
+        identity = carve_layout_identity(layouts[name]) if layouts.key?(name)
+        return false if prior.eql?(identity)
+
+        @carve_aliases[prior.first].delete(name) if prior
+        if identity
+          @carve_aliases[identity.first].add(name)
+          @carve_signature[name] = identity
+        else
+          @carve_signature.delete(name)
+        end
+        true
       end
 
       def carve_layout_identity(layout)
