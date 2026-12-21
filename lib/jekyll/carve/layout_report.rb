@@ -19,6 +19,15 @@ module Jekyll
         super
       end
 
+      alias store []=
+
+      %i[clear shift delete_if keep_if reject! select! filter! compact! transform_keys! transform_values!].each do |method|
+        define_method(method) do |*args, &block|
+          @carve_writes&.merge(keys)
+          super(*args, &block).tap { @carve_writes&.merge(keys) }
+        end
+      end
+
       %i[[] fetch dig key? has_key? include? member? assoc].each do |method|
         define_method(method) do |name, *rest, &block|
           @carve_reads&.add(name) unless @carve_writes&.include?(name)
@@ -413,7 +422,12 @@ module Jekyll
       end
 
       def hook_inputs(site)
-        site.carve_hook_inputs.each do |key, choice|
+        inputs = site.carve_hook_inputs
+        unless inputs
+          @incomplete = true
+          return
+        end
+        inputs.each do |key, choice|
           next if key == "none" && @requested == "none"
           next if site.carve_local_layout?(key)
 
@@ -435,7 +449,8 @@ module Jekyll
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
         rules = @rules[@name]
-        if rules && rules != @original_rules && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
+        distinct = !map.equal?(site.carve_original_map) || rules != @original_rules
+        if rules && distinct && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
           @later_readers[@name] = [rules, self.class.reader_files(site, @name, rules)]
         end
         if local && first

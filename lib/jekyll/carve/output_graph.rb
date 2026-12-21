@@ -15,18 +15,7 @@ module Jekyll
         @producers = Set.new
         @previous = Set.new
         @suppliers = {}
-        site.regenerator.metadata.each do |source, entry|
-          Array(entry["carve_layout_names"]).each { |name| (@suppliers[name] ||= []) << source }
-          entry.delete("carve_unwritten") unless entry["carve_unwritten"].is_a?(Hash)
-          outputs = entry[IncludeEdges::OUTPUTS]
-          next if outputs.nil?
-
-          if outputs.is_a?(Hash) && OutputSnapshot.paths?(outputs.keys)
-            @previous.merge(outputs.keys)
-          else
-            entry.delete(IncludeEdges::OUTPUTS)
-          end
-        end
+        index_metadata(site)
         @selection = LayoutSelection.new(site, site.layouts)
         @changed = Set.new
         @covered = Set.new
@@ -42,16 +31,7 @@ module Jekyll
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
-        # A retained file must not accept an old observation when its
-        # source returns after upstream outputs advanced without it.
-        site.regenerator.metadata.each do |source, entry|
-          next if @paths.key?(source)
-
-          entry[IncludeEdges::OUTPUTS]&.delete_if do |_, record|
-            record.is_a?(Hash) && record["destination"] == @destination
-          end
-          entry["carve_unwritten"]&.delete(@destination)
-        end
+        @suppliers.each_value { |sources| @producers.merge(sources) } if @recheck_suppliers
         check_competing_writers unless @owners.empty? && @previous.empty?
         @tracked.each do |key, pairs|
           pairs.each do |snapshot, _|
@@ -71,6 +51,18 @@ module Jekyll
           inputs.each { |path| pending << path if @producers.add?(path) }
         end
         propagate(@changed.to_a)
+      end
+
+      # Use the final paths after document hooks. A retained file can outlive
+      # the dependency observations that produced it.
+      def retire_outputs
+        @site.regenerator.metadata.each do |source, entry|
+          current = @paths[source]
+          entry[IncludeEdges::OUTPUTS]&.delete_if do |path, record|
+            record.is_a?(Hash) && record["destination"] == @destination && !current&.include?(path)
+          end
+          entry["carve_unwritten"]&.delete(@destination) unless current&.empty?
+        end
       end
 
       def producer?(key)
@@ -133,6 +125,21 @@ module Jekyll
 
       private
 
+      def index_metadata(site)
+        site.regenerator.metadata.each do |source, entry|
+          Array(entry["carve_layout_names"]).each { |name| (@suppliers[name] ||= []) << source }
+          entry.delete("carve_unwritten") unless entry["carve_unwritten"].is_a?(Hash)
+          outputs = entry[IncludeEdges::OUTPUTS]
+          next if outputs.nil?
+
+          if outputs.is_a?(Hash) && OutputSnapshot.paths?(outputs.keys)
+            @previous.merge(outputs.keys)
+          else
+            entry.delete(IncludeEdges::OUTPUTS)
+          end
+        end
+      end
+
       # Jekyll writes pages, static files and collection documents in order.
       # If a Carve source competes for a path, run all writers in that order.
       def check_competing_writers
@@ -184,10 +191,10 @@ module Jekyll
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
         requested = document.data["layout"]
-        discover_parents(requested, snapshot) unless @suppliers.empty?
-        if !OutputSnapshot.valid?(snapshot) || snapshot["requested"] != requested&.to_s
-          @producers.merge(@suppliers.fetch(requested.to_s, []))
-          @producers.merge(@suppliers.fetch(requested, []))
+        if !@suppliers.empty? && !@recheck_suppliers
+          @recheck_suppliers = !OutputSnapshot.valid?(snapshot) ||
+            snapshot["requested"] != requested&.to_s || snapshot["source"] != @site.carve_file_state(key)&.at(2) ||
+            snapshot["layout_files"].any? { |file, prior| !@site.carve_file_state(file).eql?(prior) }
         end
         unless OutputSnapshot.valid?(snapshot) && snapshot["destination"] == @destination
           outputs&.each_value { |record| @producers.merge(record["producers"]) if OutputSnapshot.valid?(record) }
@@ -197,22 +204,6 @@ module Jekyll
 
         @covered.add(key)
         track(key, document, snapshot)
-      end
-
-      def discover_parents(requested, snapshot)
-        name = requested&.to_s
-        seen = Set.new
-        while name && seen.add?(name)
-          layout = @site.layouts[name]
-          break unless layout.respond_to?(:data)
-
-          parent = layout.data["layout"]
-          previous = snapshot["layouts"][name] || snapshot["renderer"][name] if OutputSnapshot.valid?(snapshot)
-          if parent && (!previous || !previous["parent"].eql?(parent))
-            @producers.merge(@suppliers.fetch(parent, []))
-          end
-          name = parent
-        end
       end
 
       def track(key, document, snapshot)

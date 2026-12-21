@@ -23,10 +23,10 @@ module Jekyll
         @carve_written = {}.compare_by_identity
         @carve_unwritten = {}
         @carve_reports = {}.compare_by_identity
-        super.tap { carve_graph }
+        super.tap { carve_graph.retire_outputs }
       end
 
-      attr_reader :carve_original_rules
+      attr_reader :carve_original_rules, :carve_original_map
 
       def carve_original_inputs(names)
         @carve_original.inputs(names)
@@ -180,6 +180,7 @@ module Jekyll
         @carve_external.before_documents
         carve_graph
         unless @carve_original
+          @carve_original_map = layouts
           @carve_original_rules = layouts.instance_variable_get(:@carve_layout_filter)
           @carve_original = @carve_selection = LayoutSelection.new(self, layouts)
         end
@@ -257,7 +258,7 @@ module Jekyll
         inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
         entry["carve_layout_inputs"] = inputs if entry
         changed.each { |name| @carve_producers[name] = String.new(source) }
-        entry["carve_layout_names"] = changed.filter_map { |name| LayoutSelection.key(name) } if entry
+        entry["carve_layout_names"] = changed.map { |name| LayoutSelection.key(name) }.compact if entry
         true
       end
 
@@ -288,8 +289,9 @@ module Jekyll
       end
 
       def carve_hook_inputs
-        keys = (@carve_reads - @carve_writes).to_a.filter_map { |name| LayoutSelection.key(name) }
-        carve_layout_inputs(keys)
+        names = (@carve_reads - @carve_writes).to_a.compact
+        keys = names.map { |name| LayoutSelection.key(name) }
+        carve_layout_inputs(keys) unless keys.include?(nil)
       end
 
       def carve_layout_producers(name)

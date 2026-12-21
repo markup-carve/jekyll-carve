@@ -603,4 +603,73 @@ RSpec.describe "Late incremental render decisions" do
     record = entry.fetch("carve_outputs").values.first
     expect(Jekyll::Carve::OutputSnapshot.valid?(record.merge("upstream" => { 23 => nil }))).to be(false)
   end
+
+  it "retires the old snapshot while keeping the file after a move" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["retained_move_spec"]
+
+      current.pages.first.data["permalink"] = current.config["retained_move_spec"]
+    end
+    write("pg.crv", "---\n---\nhello")
+    site("retained_move_spec" => "/old.html").process
+    current = site("retained_move_spec" => "/new.html", "keep_files" => ["old.html"])
+    current.process
+    expect(File).to exist(File.join(@out, "old.html"))
+    entry = current.regenerator.metadata.fetch(current.in_source_dir("pg.crv"))
+    expect(entry.fetch("carve_outputs").keys).to eq([File.join(@out, "new.html")])
+  end
+
+  it "distinguishes fresh reader results with matching filters" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.layouts = current.layouts.reject { |name, _| name == "base" } if current.config["same_filter_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      page.renderer.layouts = Jekyll::LayoutReader.new(page.site).read if page.site.config["same_filter_spec"]
+    end
+    write("pg.crv", "---\nlayout: base\n---\nhello")
+    site("same_filter_spec" => true).process
+    write("_layouts/base.html", "<main>{{ content }}</main>")
+    site("same_filter_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "replays store assignments for newly hook-selected layouts and changed suppliers" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["store_spec"]
+
+      layouts = page.site.layouts
+      layouts.store("base", layouts[page.data["pick"]]) if page.name == "a.md"
+      page.data["layout"] = "base" if page.data["choose"]
+    end
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("_layouts/fancy.html", "<aside>{{ content }}</aside>")
+    write("a.md", "---\npick: plain\n---\nproducer")
+    write("pg.crv", "---\n---\nhello")
+    site("store_spec" => true).process
+    write("pg.crv", "---\nchoose: true\n---\nhello")
+    site("store_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+    write("a.md", "---\npick: fancy\n---\nproducer")
+    site("store_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<aside>")
+  end
+
+  it "preserves false as a hook lookup key" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.layouts[false] = current.layouts["preferred"] if current.config["false_key_spec"] == "second"
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["false_key_spec"]
+
+      layouts = page.site.layouts
+      layouts["base"] = layouts[false] || layouts["fallback"]
+    end
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    write("_layouts/fallback.html", "<aside>{{ content }}</aside>")
+    write("pg.crv", "---\nlayout: base\n---\nhello")
+    %w[first second].each { |step| site("false_key_spec" => step).process }
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
 end
