@@ -12,6 +12,12 @@ module Jekyll
         super.tap { @carve_move&.call if name == "permalink" }
       end
       alias store []=
+
+      def merge!(*others)
+        previous = fetch("permalink", nil)
+        super.tap { @carve_move&.call unless previous.eql?(fetch("permalink", nil)) }
+      end
+      alias update merge!
     end
 
     module DeferredOutput

@@ -561,7 +561,6 @@ module Jekyll
         super.tap do |layouts|
           layouts.extend(ReaderMap)
           layouts.instance_variable_set(:@carve_layout_filter, filter)
-          site.carve_fresh_reader(layouts, filter)
           site.instance_variable_set(:@carve_layout_filter, filter)
           layouts.each do |name, layout|
             next if layout.instance_variable_defined?(:@carve_read_state)
@@ -570,6 +569,7 @@ module Jekyll
             layout.instance_variable_set(:@carve_layout_filter, filter)
             layout.instance_variable_set(:@carve_read_state, [String.new(File.path(layout.path)), IncludeEdges.state(layout.path)])
           end
+          site.carve_fresh_reader(layouts, filter)
         end
       end
     end

@@ -136,16 +136,14 @@ module Jekyll
         old = @document_paths[document]
         return unless old
 
-        current = IncludeEdges.output_path(document, @site.dest)
+        current = IncludeEdges.output_path(probe(document), @site.dest)
         return if old == current
 
         @site.carve_require_writer(document)
         @writers[old].delete(document)
         @document_paths[document] = current
         competitors = (@writers[current] ||= {}.compare_by_identity)
-        if key || competitors.value?(true)
-          competitors.each_key { |writer| @site.carve_require_writer(writer) }
-        end
+        competitors.each_key { |writer| @site.carve_require_writer(writer) }
         competitors[document] = !key.nil?
         return unless key
 
