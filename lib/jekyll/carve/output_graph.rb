@@ -15,6 +15,8 @@ module Jekyll
         @producers = Set.new
         @previous = Set.new
         @suppliers = {}
+        @local_suppliers = {}
+        @prerequisites = {}
         index_metadata(site)
         @selection = LayoutSelection.new(site, site.layouts)
         @changed = Set.new
@@ -45,7 +47,7 @@ module Jekyll
         @suppliers.each_value { |sources| @producers.merge(sources) } if @recheck_suppliers || !@changed.empty?
         pending = @producers.to_a
         until pending.empty?
-          inputs = site.regenerator.metadata.dig(pending.pop, "carve_layout_inputs")
+          inputs = @prerequisites[pending.pop]
           next unless OutputSnapshot.paths?(inputs)
 
           inputs.each { |path| pending << path if @producers.add?(path) }
@@ -125,9 +127,23 @@ module Jekyll
 
       private
 
+      def index_supplier(source, record)
+        return unless OutputSnapshot.paths?(record["inputs"])
+
+        (@prerequisites[source] ||= []).concat(record["inputs"])
+        Array(record["names"]).each { |name| (@suppliers[name] ||= []) << source }
+        Array(record["local"]).each { |name| (@local_suppliers[name] ||= []) << source }
+      end
+
       def index_metadata(site)
         site.regenerator.metadata.each do |source, entry|
-          Array(entry["carve_layout_names"]).each { |name| (@suppliers[name] ||= []) << source }
+          records = entry["carve_suppliers"]
+          if records.is_a?(Hash)
+            active = records.key?(@destination) ? [records[@destination]] : records.values
+            active.grep(Hash).each { |record| index_supplier(source, record) }
+          else
+            entry.delete("carve_suppliers")
+          end
           entry.delete("carve_unwritten") unless entry["carve_unwritten"].is_a?(Hash)
           outputs = entry[IncludeEdges::OUTPUTS]
           next if outputs.nil?
@@ -191,6 +207,9 @@ module Jekyll
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
         requested = document.data["layout"]
+        if !OutputSnapshot.valid?(snapshot) || snapshot["requested"] != requested&.to_s
+          @producers.merge(@local_suppliers.fetch(requested.to_s, []))
+        end
         if !@suppliers.empty? && !@recheck_suppliers
           @recheck_suppliers = !OutputSnapshot.valid?(snapshot) ||
             snapshot["requested"] != requested&.to_s || snapshot["source"] != @site.carve_file_state(key)&.at(2) ||
@@ -213,6 +232,8 @@ module Jekyll
         [[renderer, snapshot["renderer"]], [@selection, snapshot["layouts"]]].any? do |selection, inputs|
           inputs.any? do |name, prior|
             current = selection.inputs([name])[name]
+            next false if !current && (@suppliers.fetch(name, []) & snapshot["producers"]).any?
+
             !current.eql?(prior)
           end
         end

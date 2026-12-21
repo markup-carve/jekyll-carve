@@ -10,6 +10,7 @@ module Jekyll
         return super unless incremental?
 
         @carve_external ||= BuildDependencies.new(regenerator)
+        @carve_root = IncludeEdges.resolve(dest)
         @carve_producers = {}
         @carve_original = @carve_selection = nil
         @carve_signature = nil
@@ -262,7 +263,7 @@ module Jekyll
         end
         changed = names.select { |name| carve_update_identity(name) }
         if changed.empty?
-          regenerator.metadata[source]&.delete("carve_layout_names")
+          regenerator.metadata.dig(source, "carve_suppliers")&.delete(@carve_root)
           return false
         end
 
@@ -270,15 +271,17 @@ module Jekyll
         regenerator.add(source) if !regenerator.metadata.key?(source) && File.file?(source)
         entry = regenerator.metadata[source]
         inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
-        entry["carve_layout_inputs"] = inputs if entry
         @carve_selection = @carve_original.dup if @carve_selection.equal?(@carve_original)
         @carve_selection.refresh(layouts, changed)
         changed.each { |name| @carve_producers[name] = String.new(source) }
         if entry
-          # Locally consumed aliases have explicit producer edges if another
-          # output uses them. Do not replay all local overrides on every edit.
           local = @carve_reports[@carve_document]&.rules&.keys || []
-          entry["carve_layout_names"] = (changed - local).map { |name| LayoutSelection.key(name) }.compact
+          records = (entry["carve_suppliers"] ||= {})
+          records[@carve_root] = {
+            "inputs" => inputs,
+            "names" => (changed - local).map { |name| LayoutSelection.key(name) }.compact,
+            "local" => (changed & local).map { |name| LayoutSelection.key(name) }.compact
+          }
         end
         true
       end
@@ -327,11 +330,13 @@ module Jekyll
       end
 
       def carve_hook_inputs
+        return unless @carve_observed_map.equal?(layouts)
         return if @carve_observed_map.frozen? || !@carve_observed_map.is_a?(ReaderMap)
 
-        names = @carve_reads.to_a.compact
-        keys = names.map { |name| LayoutSelection.key(name) }
-        carve_layout_inputs(keys) unless keys.include?(nil)
+        names = @carve_reads.to_a
+        return if names.any? { |name| !name.nil? && LayoutSelection.key(name).nil? }
+
+        carve_layout_inputs(names.map { |name| LayoutSelection.key(name) })
       end
 
       def carve_layout_producers(name)

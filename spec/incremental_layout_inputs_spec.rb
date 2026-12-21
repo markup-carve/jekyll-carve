@@ -202,4 +202,80 @@ RSpec.describe "Incremental layout inputs" do
     site("lost_preferred_spec" => true, "exclude" => ["preferred.html"]).process
     expect(File.read(File.join(@out, "z.html"))).to include("<main>")
   end
+
+  it "keeps chained suppliers separate across destinations" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["dest_alias_spec"]
+
+      layouts = page.site.layouts
+      layouts["middle"] = layouts["plain"] if page.name == "a.md"
+      layouts["base"] = layouts[page.site.config["dest_alias_spec"]] if page.name == "b.md"
+    end
+    write("a.md", "---\n---\nproducer")
+    write("b.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("_layouts/other.html", "<aside>{{ content }}</aside>")
+    write("z.crv", "---\nlayout: base\n---\nconsumer")
+    site("dest_alias_spec" => "middle").process
+    site("#{@out}2", "dest_alias_spec" => "other").process
+    site("dest_alias_spec" => "middle").process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "discovers a locally consumed alias for a new page" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["new_consumer_spec"] && page.name == "a.crv"
+
+      page.site.layouts["base"] = page.site.layouts["plain"]
+    end
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("a.crv", "---\nlayout: base\n---\nproducer")
+    site("new_consumer_spec" => true).process
+    write("z.crv", "---\nlayout: base\n---\nconsumer")
+    site("new_consumer_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "skips unrelated producers while restoring an alias" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["unrelated_spec"] && page.extname == ".md"
+
+      page.site.layouts[page.name] = page.site.layouts["plain"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("b.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("z.crv", "---\nlayout: a.md\n---\nconsumer")
+    site("unrelated_spec" => true).process
+    current = site("unrelated_spec" => true)
+    current.process
+    expect(current.pages.find { |page| page.name == "b.md" }.output).to be_nil
+  end
+
+  it "distinguishes an explicit nil entry from a missing lookup on an opted-out page" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.layouts["none"] = nil if current.config["nil_entry_spec"] == "second"
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["nil_entry_spec"]
+
+      page.data["layout"] = "plain" if page.site.layouts.key?("none")
+    end
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: none\n---\nhello")
+    %w[first second].each { |step| site("nil_entry_spec" => step).process }
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "observes nil-keyed default parents" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.layouts[nil] = current.layouts["plain"] if current.config["nil_parent_spec"]
+    end
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("_layouts/child.html", "{{ content }}")
+    write("pg.crv", "---\nlayout: child\n---\nhello")
+    site.process
+    site("nil_parent_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
 end

@@ -132,11 +132,11 @@ module Jekyll
       end
 
       def refresh(layouts, names)
-        names.each { |name| @choices[name] = choice(@site, layouts[name]) }
+        names.each { |name| @choices[name] = layouts.key?(name) ? choice(@site, layouts[name]) : nil }
       end
 
       def choice(site, layout)
-        return unless layout
+        return { "present" => true } unless layout
 
         file = layout.instance_variable_get(:@carve_read_state)
         unless file
@@ -161,7 +161,7 @@ module Jekyll
 
       def inputs(names)
         names.to_h do |name|
-          state = @choices.fetch(name) { @choices[name] = choice(@site, @layouts[name]) }
+          state = @choices.fetch(name) { @choices[name] = @layouts.key?(name) ? choice(@site, @layouts[name]) : nil }
           [name, state]
         end
       end
@@ -322,7 +322,7 @@ module Jekyll
       end
 
       def self.selections?(choices)
-        choices.values.all? { |value| value.nil? || (value.is_a?(Hash) && value["state"].is_a?(String)) }
+        choices.values.all? { |value| value.nil? || value == { "present" => true } || (value.is_a?(Hash) && value["state"].is_a?(String)) }
       end
 
       def self.paths?(values)
@@ -495,7 +495,6 @@ module Jekyll
           return
         end
         inputs.each do |key, choice|
-          next if key == "none" && @requested == "none"
           next if key == @raw && site.carve_local_layout?(key)
 
           @inputs[key] = choice
@@ -538,7 +537,7 @@ module Jekyll
           canonical = layout.instance_variable_get(:@carve_reader_name)
           if canonical
             selection = site.carve_layout_inputs([canonical])
-            @inputs.merge!(selection) if selection[canonical]&.fetch("file") == [path, seen]
+            @inputs.merge!(selection) if selection[canonical]&.fetch("file", nil) == [path, seen]
           end
         elsif layout.respond_to?(:path) && layout.path
           path = String.new(File.path(layout.path))
@@ -610,6 +609,17 @@ module Jekyll
     end
 
     module LayoutUse
+      # The renderer looks up Liquid data even for a document that opts
+      # out of Liquid. Track that selection only when Liquid actually runs.
+      def assign_layout_data!
+        map = layouts
+        reads = map.carve_reads if map.is_a?(ReaderMap)
+        map.carve_reads = nil if reads
+        super
+      ensure
+        map.carve_reads = reads if reads
+      end
+
       def render_document
         if site.carve_rendering?(document) && site.regenerator.carve_reporting?(document) && document.render_with_liquid?
           site.carve_layout_report(document).liquid_data(site)

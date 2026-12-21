@@ -601,8 +601,8 @@ module Jekyll
       # Jekyll replaces a source entry on an edit. Other destinations still
       # need the inputs of their last render, even across that replacement.
       def add(path)
-        outputs = metadata.dig(path, IncludeEdges::OUTPUTS)
-        super.tap { metadata[path][IncludeEdges::OUTPUTS] = outputs if outputs }
+        retained = metadata[path]&.slice(IncludeEdges::OUTPUTS, "carve_suppliers", "carve_unwritten")
+        super.tap { metadata[path].merge!(retained) if retained }
       end
 
       def carve_reporting?(document)
