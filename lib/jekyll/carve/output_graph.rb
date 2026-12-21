@@ -31,7 +31,6 @@ module Jekyll
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
-        @suppliers.each_value { |sources| @producers.merge(sources) } if @recheck_suppliers
         check_competing_writers unless @owners.empty? && @previous.empty?
         @tracked.each do |key, pairs|
           pairs.each do |snapshot, _|
@@ -43,6 +42,7 @@ module Jekyll
             end
           end
         end
+        @suppliers.each_value { |sources| @producers.merge(sources) } if @recheck_suppliers || !@changed.empty?
         pending = @producers.to_a
         until pending.empty?
           inputs = site.regenerator.metadata.dig(pending.pop, "carve_layout_inputs")

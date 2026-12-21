@@ -60,4 +60,79 @@ RSpec.describe "Incremental layout inputs" do
     site("filtered_keys_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
   end
+
+  %w[conditional slice enumeration].each do |method|
+    it "observes missing keys read through #{method}" do
+      Jekyll::Hooks.register :pages, :pre_render do |page|
+        next unless page.site.config["prewrite_spec"] == method
+
+        layouts = page.site.layouts
+        case method
+        when "conditional"
+          layouts["preferred"] ||= layouts["fallback"]
+          layouts["base"] = layouts["preferred"]
+        when "slice"
+          layouts["base"] = layouts.slice("preferred").values.first || layouts["fallback"]
+        when "enumeration"
+          page.data["layout"] = layouts.any? { |name, _| name == "preferred" } ? "preferred" : "fallback"
+        end
+      end
+      write("pg.crv", "---\nlayout: base\n---\nhello")
+      write("_layouts/fallback.html", "<aside>{{ content }}</aside>")
+      site("prewrite_spec" => method).process
+      write("_layouts/preferred.html", "<main>{{ content }}</main>")
+      site("prewrite_spec" => method).process
+      expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+    end
+  end
+
+  it "distinguishes overlapping destination roots at one absolute output path" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.first.data["permalink"] = current.config["nested_dest_spec"] if current.config["nested_dest_spec"]
+    end
+    write("pg.crv", "---\n---\n{{ page.url }}")
+    site("nested_dest_spec" => "/sub/pg.html").process
+    site(File.join(@out, "sub"), "nested_dest_spec" => "/pg.html").process
+    expect(File.read(File.join(@out, "sub/pg.html"))).to include("<p>/pg.html</p>")
+  end
+
+  it "replays suppliers when a registered file selects the layout" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["registered_supplier_spec"]
+
+      current = page.site
+      if page.name == "a.md"
+        current.layouts["base"] = current.layouts["plain"]
+      else
+        input = current.in_source_dir("_choice")
+        current.regenerator.add_dependency(current.in_source_dir(page.relative_path), input)
+        page.data["layout"] = File.read(input)
+      end
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("z.crv", "---\n---\nhello")
+    %w[none base].each do |name|
+      write("_choice", name)
+      site("registered_supplier_spec" => true).process
+    end
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "preserves the Liquid selection before the placement alias is replaced" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["liquid_override_spec"]
+
+      layouts = page.site.layouts
+      layouts["base"] = layouts[page.name == "a.md" ? "label" : "plain"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/label.html", "---\nlabel: original\n---\n{{ content }}")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("z.crv", "---\nlayout: base\n---\nhello {{ layout.label }}")
+    site("liquid_override_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("original")
+    site("liquid_override_spec" => true, "exclude" => ["a.md"]).process
+    expect(File.read(File.join(@out, "z.html"))).not_to include("original")
+  end
 end

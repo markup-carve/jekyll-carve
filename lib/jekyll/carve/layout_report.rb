@@ -10,7 +10,8 @@ module Jekyll
       attr_accessor :carve_reads, :carve_writes, :carve_enumerated
 
       %i[keys values each each_pair each_key each_value map find
-         to_a to_h size length empty? value? has_value?].each do |method|
+         to_a to_h size length empty? value? has_value? any? all? none? one?
+         key rassoc invert flatten compact transform_keys transform_values except].each do |method|
         define_method(method) do |*args, &block|
           if @carve_reads
             @carve_enumerated = true
@@ -46,7 +47,7 @@ module Jekyll
         end
       end
 
-      %i[values_at fetch_values].each do |method|
+      %i[values_at fetch_values slice].each do |method|
         define_method(method) do |*names, &block|
           @carve_reads&.merge(names.reject { |name| @carve_writes&.include?(name) })
           super(*names, &block)
@@ -110,6 +111,15 @@ module Jekyll
       def before_hooks
         @layouts.each { |name, layout| @choices[name] = choice(@site, layout) unless @choices.key?(name) }
         @layouts = {}
+      end
+
+      def initialize_copy(original)
+        super
+        @choices = @choices.dup
+      end
+
+      def refresh(layouts, names)
+        names.each { |name| @choices[name] = choice(@site, layouts[name]) }
       end
 
       def choice(site, layout)
@@ -257,12 +267,19 @@ module Jekyll
       def self.valid?(record)
         record.is_a?(Hash) && record["destination"].is_a?(String) &&
           record.key?("source") && [true, false].include?(record["safe"]) &&
-          record.key?("filter") && (record["filter"].nil? || filter?(record["filter"])) &&
+          enumeration?(record) && record.key?("filter") && (record["filter"].nil? || filter?(record["filter"])) &&
           MAPS.all? { |field| record[field].is_a?(Hash) } &&
           selections?(record["renderer"]) && selections?(record["layouts"]) &&
           coverage?(record) && paths?(record["producers"]) && resolutions?(record["resolutions"]) &&
           readers?(record["later_readers"]) &&
           %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
+      end
+
+      def self.enumeration?(record)
+        return false unless record.key?("enumerated")
+
+        names = record["enumerated"]
+        names.nil? || (names.is_a?(Array) && names.all? { |name| !LayoutSelection.key(name).nil? })
       end
 
       def self.filter?(filter)
@@ -333,7 +350,8 @@ module Jekyll
       end
 
       def liquid_data(site)
-        @producers |= site.carve_layout_producers(@raw) if @data_choice && !site.carve_local_layout?(@raw)
+        @liquid_data = true
+        @producers |= site.carve_layout_producers(@raw) if @data_choice
         @initial.merge!(@data_choice) if @data_choice
       end
 
@@ -458,7 +476,7 @@ module Jekyll
         end
         inputs.each do |key, choice|
           next if key == "none" && @requested == "none"
-          next if site.carve_local_layout?(key)
+          next if key == @raw && site.carve_local_layout?(key)
 
           @inputs[key] = choice
           @producers |= site.carve_layout_producers(key)
@@ -482,7 +500,7 @@ module Jekyll
         if rules && distinct && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
           @later_readers[@name] = [rules, self.class.reader_files(site, @name, rules)]
         end
-        if local && first
+        if local && first && !(@liquid_data && @raw.eql?(@name))
           @initial.merge!(site.carve_original_inputs([@name]))
         elsif first
           @initial.merge!(site.carve_initial_inputs([@name]))

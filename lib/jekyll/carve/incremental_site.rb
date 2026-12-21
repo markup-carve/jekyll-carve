@@ -227,7 +227,6 @@ module Jekyll
         if document.output && @carve_graph
           @carve_graph.rendered(@carve_key, document)
           if mutated
-            @carve_selection = nil
             @carve_graph.after_render
           end
         end
@@ -267,6 +266,8 @@ module Jekyll
         entry = regenerator.metadata[source]
         inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
         entry["carve_layout_inputs"] = inputs if entry
+        @carve_selection = @carve_original.dup if @carve_selection.equal?(@carve_original)
+        @carve_selection.refresh(layouts, changed)
         changed.each { |name| @carve_producers[name] = String.new(source) }
         entry["carve_layout_names"] = changed.map { |name| LayoutSelection.key(name) }.compact if entry
         true
@@ -316,7 +317,7 @@ module Jekyll
       end
 
       def carve_hook_inputs
-        names = (@carve_reads - @carve_writes).to_a.compact
+        names = @carve_reads.to_a.compact
         keys = names.map { |name| LayoutSelection.key(name) }
         carve_layout_inputs(keys) unless keys.include?(nil)
       end
