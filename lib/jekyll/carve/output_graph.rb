@@ -17,14 +17,15 @@ module Jekyll
         @suppliers = {}
         @local_suppliers = {}
         @prerequisites = {}
-        index_metadata(site)
         @selection = LayoutSelection.new(site, site.layouts)
+        index_metadata(site)
         @changed = Set.new
         @covered = Set.new
         @paths = {}
         @owners = {}
         @writers = {}
         @document_paths = {}.compare_by_identity
+        @sources = {}.compare_by_identity
         @converters = site.converters.grep(Jekyll::Carve::Converter)
         @tracked = {}
         @upstream = {}
@@ -73,6 +74,14 @@ module Jekyll
 
       def paths(key)
         @paths[key]&.sort
+      end
+
+      def final_destinations
+        @document_paths.each_key do |document|
+          next if document.is_a?(StaticFile)
+
+          rendered(@sources[document], document)
+        end
       end
 
       def rendered(key, document)
@@ -128,11 +137,21 @@ module Jekyll
       private
 
       def index_supplier(source, record)
-        return unless OutputSnapshot.paths?(record["inputs"])
+        unless record.is_a?(Hash) && OutputSnapshot.paths?(record["inputs"]) &&
+               OutputSnapshot.layout_keys?(record["names"]) && OutputSnapshot.layout_keys?(record["local"]) &&
+               record["lookups"].is_a?(Hash) && OutputSnapshot.selections?(record["lookups"])
+          @producers.add(source)
+          return
+        end
+        record["lookups"].each do |name, prior|
+          next if prior && !@site.layouts.key?(name) && !record["inputs"].empty?
+
+          @producers.add(source) unless @selection.inputs([name])[name].eql?(prior)
+        end
 
         (@prerequisites[source] ||= []).concat(record["inputs"])
-        Array(record["names"]).each { |name| (@suppliers[name] ||= []) << source }
-        Array(record["local"]).each { |name| (@local_suppliers[name] ||= []) << source }
+        record["names"].each { |name| (@suppliers[name] ||= []) << source }
+        record["local"].each { |name| (@local_suppliers[name] ||= []) << source }
       end
 
       def index_metadata(site)
@@ -140,8 +159,9 @@ module Jekyll
           records = entry["carve_suppliers"]
           if records.is_a?(Hash)
             active = records.key?(@destination) ? [records[@destination]] : records.values
-            active.grep(Hash).each { |record| index_supplier(source, record) }
+            active.each { |record| index_supplier(source, record) }
           else
+            @producers.add(source) unless records.nil?
             entry.delete("carve_suppliers")
           end
           entry.delete("carve_unwritten") unless entry["carve_unwritten"].is_a?(Hash)
@@ -202,6 +222,7 @@ module Jekyll
           @stale.add(key)
         end
         (@writers[path] ||= {}.compare_by_identity)[document] = true
+        @sources[document] = key
         @owners[path] = key
         @document_paths[document] = path
         @paths[key] << path
@@ -225,6 +246,9 @@ module Jekyll
       end
 
       def discover_local_suppliers(key, document, requested, snapshot)
+        if !OutputSnapshot.valid?(snapshot) || snapshot["source"] != @site.carve_file_state(key)&.at(2)
+          @local_suppliers.each_value { |sources| @producers.merge(sources - [key]) } unless snapshot && snapshot.is_a?(Hash) && snapshot["local"]
+        end
         initial = document.respond_to?(:renderer) ? document.renderer.layouts : @site.layouts
         name = requested&.to_s
         seen = Set.new

@@ -329,4 +329,80 @@ RSpec.describe "Incremental layout inputs" do
       expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
     end
   end
+
+  it "replays skipped collection writers after site post-render moves" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["site_move_spec"]
+
+      page = current.pages.first
+      page.data["permalink"] = "/notes/b.html"
+      page.instance_variable_set(:@url, nil)
+      page.instance_variable_set(:@destination, nil)
+    end
+    write("a.crv", "---\nregenerate: true\n---\nfirst")
+    write("_notes/b.crv", "---\n---\nlast")
+    site.process
+    3.times do
+      site("site_move_spec" => true).process
+      expect(File.read(File.join(@out, "notes/b.html"))).to include("last")
+    end
+  end
+
+  it "handles switching incremental mode on a reused site" do
+    write("pg.crv", "---\n---\nhello")
+    current = site
+    [true, false, true].each do |enabled|
+      current.config["incremental"] = enabled
+      current.process
+      expect(File.read(File.join(@out, "pg.html"))).to include("hello")
+    end
+  end
+
+  it "retains conditional producer reads even before the first assignment" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["conditional_producer_spec"] && page.name == "a.md"
+
+      layouts = page.site.layouts
+      layouts["base"] = layouts["preferred"] if layouts.key?("preferred")
+    end
+    write("a.md", "---\n---\nproducer")
+    write("z.crv", "---\nlayout: base\n---\nconsumer")
+    site("conditional_producer_spec" => true).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    site("conditional_producer_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "observes lookups on a separate renderer map" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.first.renderer.layouts = current.layouts.dup if current.config["renderer_lookup_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["renderer_lookup_spec"]
+
+      page.data["layout"] = page.renderer.layouts.key?("preferred") ? "preferred" : "none"
+    end
+    write("pg.crv", "---\n---\nhello")
+    site("renderer_lookup_spec" => true).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    site("renderer_lookup_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "restores a local supplier for a new hook-selected request" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["dynamic_local_spec"]
+
+      page.site.layouts["base"] = page.site.layouts["plain"] if page.name == "a.crv"
+      page.data["layout"] = "base" if page.name == "z.crv"
+    end
+    write("a.crv", "---\nlayout: base\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    site("dynamic_local_spec" => true).process
+    write("z.crv", "---\n---\nconsumer")
+    site("dynamic_local_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
 end

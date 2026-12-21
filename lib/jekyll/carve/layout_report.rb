@@ -305,7 +305,11 @@ module Jekyll
         return false unless record.key?("enumerated")
 
         names = record["enumerated"]
-        names.nil? || (names.is_a?(Array) && names.all? { |name| !LayoutSelection.key(name).nil? })
+        names.nil? || layout_keys?(names)
+      end
+
+      def self.layout_keys?(names)
+        names.is_a?(Array) && names.all? { |name| !LayoutSelection.key(name).nil? }
       end
 
       def self.filter?(filter)
@@ -497,6 +501,15 @@ module Jekyll
         end
       end
 
+      def renderer_inputs(site, map)
+        reads = map.carve_reads if map.is_a?(ReaderMap)
+        if !reads || reads.enumerated || reads.any? { |name| !name.nil? && LayoutSelection.key(name).nil? }
+          @incomplete = true
+          return
+        end
+        @initial.merge!(site.carve_initial_inputs(reads.map { |name| LayoutSelection.key(name) }))
+      end
+
       def hook_inputs(site)
         if site.carve_enumerated?
           @enumerated = site.carve_enumerated_keys.map { |name| LayoutSelection.key(name) }
@@ -508,8 +521,6 @@ module Jekyll
           return
         end
         inputs.each do |key, choice|
-          next if key == @raw && site.carve_local_layout?(key)
-
           @inputs[key] = choice
           @producers |= site.carve_layout_producers(key)
         end

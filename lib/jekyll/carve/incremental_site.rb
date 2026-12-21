@@ -24,7 +24,17 @@ module Jekyll
         @carve_written = {}.compare_by_identity
         @carve_unwritten = {}
         @carve_reports = {}.compare_by_identity
-        super.tap { carve_graph.retire_outputs }
+        super.tap do
+          carve_graph.final_destinations
+          unless @carve_replay.empty?
+            carve_replay_writers
+            converters.grep(Jekyll::Carve::Converter).each do |converter|
+              converter.reconcile_include_edges(self)
+              converter.check_lint!
+            end
+          end
+          carve_graph.retire_outputs
+        end
       end
 
       attr_reader :carve_original_rules, :carve_original_map
@@ -95,6 +105,15 @@ module Jekyll
           if carve_rendering?(document)
             @carve_initial.before_hooks
             @carve_effective.before_hooks unless @carve_initial.equal?(@carve_effective)
+          end
+          if document.respond_to?(:renderer) && !document.renderer.layouts.equal?(layouts)
+            @carve_renderer_map = document.renderer.layouts
+            map = @carve_renderer_map
+            map.extend(ReaderMap) if map.instance_of?(Hash) && !map.frozen? && !map.is_a?(ReaderMap)
+            if map.is_a?(ReaderMap) && !map.frozen?
+              map.carve_reads = ReaderMap::Reads.new
+              map.carve_writes = Set.new
+            end
           end
           @carve_before = @carve_signature ||= carve_layout_signature
           layouts.extend(ReaderMap) if layouts.instance_of?(Hash) && !layouts.frozen? && !layouts.is_a?(ReaderMap)
@@ -227,7 +246,14 @@ module Jekyll
           @carve_observed_map.carve_reads = nil
           @carve_observed_map.carve_writes = nil
         end
-        @carve_reports[document]&.hook_inputs(self) if before_layouts && document.output && @carve_key
+        report = @carve_reports[document] if before_layouts && document.output && @carve_key
+        report&.hook_inputs(self)
+        if @carve_renderer_map
+          map = @carve_renderer_map
+          report&.renderer_inputs(self, map)
+          map.carve_reads = map.carve_writes = nil if map.is_a?(ReaderMap) && !map.frozen?
+          @carve_renderer_map = nil
+        end
         mutated = carve_record_mutations(source_key) if before_layouts && document.output
         @carve_observed_map = nil
         if document.output && @carve_graph
@@ -263,27 +289,43 @@ module Jekyll
         end
         changed = names.select { |name| carve_update_identity(name) }
         if changed.empty?
-          regenerator.metadata.dig(source, "carve_suppliers")&.delete(@carve_root)
+          if !@carve_key && !@carve_reads.empty?
+            carve_save_supplier(source, [])
+          else
+            regenerator.metadata.dig(source, "carve_suppliers")&.delete(@carve_root)
+          end
           return false
         end
 
+        carve_save_supplier(source, changed)
+        @carve_selection = @carve_original.dup if @carve_selection.equal?(@carve_original)
+        @carve_selection.refresh(layouts, changed)
+        changed.each { |name| @carve_producers[name] = String.new(source) }
+        true
+      end
+
+      def carve_save_supplier(source, changed)
         # Store only direct inputs of this producer, including alias chains.
         regenerator.add(source) if !regenerator.metadata.key?(source) && File.file?(source)
         entry = regenerator.metadata[source]
         inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
-        @carve_selection = @carve_original.dup if @carve_selection.equal?(@carve_original)
-        @carve_selection.refresh(layouts, changed)
-        changed.each { |name| @carve_producers[name] = String.new(source) }
         if entry
           local = @carve_reports[@carve_document]&.rules&.keys || []
           records = (entry["carve_suppliers"] ||= {})
           records[@carve_root] = {
             "inputs" => inputs,
+            "lookups" => @carve_key ? {} : carve_supplier_lookups,
+
             "names" => (changed - local).map { |name| LayoutSelection.key(name) }.compact,
             "local" => (changed & local).map { |name| LayoutSelection.key(name) }.compact
           }
         end
         true
+      end
+
+      def carve_supplier_lookups
+        names = @carve_reads.map { |name| LayoutSelection.key(name) }
+        @carve_selection.inputs(names)
       end
 
       def carve_fingerprint(layout)

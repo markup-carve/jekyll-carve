@@ -574,6 +574,11 @@ module Jekyll
     end
 
     module CycleSafeRegenerator
+      # Jekyll memoizes this setting even when a reused site changes mode.
+      def disabled?
+        !site.incremental?
+      end
+
       def write_metadata
         site.carve_finish_writes unless disabled?
         super
