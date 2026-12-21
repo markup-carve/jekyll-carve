@@ -137,24 +137,7 @@ module Jekyll
         regenerator_key(document) if matches(document.extname)
       end
 
-      # Before a Carve page renders, open the report of the includes it reads
-      # (see Jekyll::Carve::IncludeEdges.reconcile).
-      def open_include_report(document)
-        regenerator = document.site&.regenerator
-        key = include_edges_key(document)
-        return if key.nil? || !document.respond_to?(:destination) || !regenerator.respond_to?(:carve_reports)
-        return if regenerator.disabled?
-
-        regenerator.carve_reports[[key, document]] = Set.new
-      end
-
-      # Once every page rendered, retire the include watches no page reports.
-      def reconcile_include_edges(site)
-        regenerator = site.regenerator
-        return if !regenerator.respond_to?(:carve_reports) || regenerator.disabled?
-
-        Jekyll::Carve::IncludeEdges.reconcile(regenerator)
-      end
+      include Jekyll::Carve::ConverterReports
 
       # The containment root configured under `carve.include_root`, or nil when
       # `carve.includes` is off.

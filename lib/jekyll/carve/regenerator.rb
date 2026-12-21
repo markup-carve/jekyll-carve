@@ -1,5 +1,9 @@
 # frozen_string_literal: true
 
+require_relative "layout_report"
+require_relative "output_graph"
+require_relative "incremental_site"
+
 module Jekyll
   module Carve
     # Decides `Jekyll::Regenerator#modified?` for a path without recursion.
@@ -126,6 +130,7 @@ module Jekyll
     # here for gone edges (`carve_kept`) are never retired: the edge may also
     # be a layout Jekyll cannot register again.
     module IncludeEdges
+      OUTPUTS = "carve_outputs"
       WATCH = "carve_watch"
       TARGETS = "carve_targets"
       GUESSED = "carve_guessed"
@@ -208,7 +213,10 @@ module Jekyll
       def report(regenerator, key, owner, target)
         return unless owner && regenerator.respond_to?(:carve_reports)
 
-        regenerator.carve_reports[[key, owner]]&.add(target)
+        report = regenerator.carve_reports[[key, owner]]
+        return unless report&.add?(target)
+
+        owner.site.carve_layout_report(owner).dependency(target)
       end
 
       # After every page rendered, so the order of pages generated from one
@@ -227,7 +235,7 @@ module Jekyll
         regenerator.carve_reports.clear
       end
 
-      def retire(entry, reports, scans = {})
+      def retire(entry, reports, scans)
         kept = entry[KEPT] || []
         owners = (entry[OWNERS] ||= {})
         layouts = (entry[LAYOUTS] ||= {})
@@ -235,12 +243,13 @@ module Jekyll
         filters = (entry[LAYOUT_FILTERS] ||= {})
         site = reports.first[0][1].site
         dirs = layout_dirs(site)
-        filter = site.instance_variable_get(:@carve_layout_filter)
         dropped = reports.flat_map do |(_, page), reported|
           output = output_path(page)
-          layouts[output] = layout_chain(page)
+          report = site.carve_layout_report(page)
+          layouts[output] = report.rules.keys.grep(String)
+          report.stage(entry, output, page)
           dir_map[output] = dirs
-          filters[output] = filter
+          filters[output] = { "by_name" => report.rules }
           previous = Array(owners[output])
           owners[output] = reported.to_a - kept
           previous - owners[output]
@@ -252,8 +261,13 @@ module Jekyll
         dropped = (dropped.uniq | (Array(entry.delete(TIED)) & watch.keys)) - protected
         return if dropped.empty?
 
-        requested = layouts.to_h do |output, names|
-          [output, [names.select { |name| layout_key?(name) }, now(dir_map[output]), filters[output]]]
+        requested = layouts.flat_map do |output, names|
+          dirs = now(dir_map[output])
+          filter = filters[output]
+          by_name = filter && filter["by_name"]
+          names.select { |name| layout_key?(name) }.map do |name|
+            [[name], dirs, by_name ? by_name[name] : filter]
+          end
         end
         above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
         through = layout_links(requested, scans) - above
@@ -261,7 +275,7 @@ module Jekyll
           next true if linked_through?(path, through, above)
 
           candidates = hops(path)
-          next true if requested.values.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
+          next true if requested.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
 
           watch.delete(path)
           false
@@ -284,7 +298,7 @@ module Jekyll
       # link their paths pass through and the file they reach, each at its
       # real location. `scans` caches each lookup for one reconcile.
       def layout_links(requested, scans)
-        requested.values.flat_map do |names, dirs, rules|
+        requested.flat_map do |names, dirs, rules|
           Array(dirs).product(names).flat_map do |dir, name|
             scans[[dir, name, rules]] ||= layout_file_links(dir, name, rules)
           end
@@ -349,18 +363,6 @@ module Jekyll
         [[], path]
       end
 
-      # The layout names a page requests, its own and each one's parent, down
-      # to the first that is missing; looked up as Jekyll does, by `to_s`.
-      def layout_chain(page)
-        names = []
-        name = page.data["layout"]
-        until name.nil? || names.include?(name.to_s)
-          names << name.to_s
-          name = page.site.layouts[name.to_s]&.data&.fetch("layout", nil)
-        end
-        names
-      end
-
       # The directories Jekyll reads layouts from, as written and resolved.
       # A theme's `_layouts` is named even while missing, so a layout created
       # there later keeps its watch, unless it leads out of the theme root,
@@ -406,7 +408,17 @@ module Jekyll
       # The settings a page's layout entries were filtered with, kept per
       # output like its layout directories; nil (not read) keeps watches.
       def layout_filter(site)
-        { "source" => site.source.dup, "exclude" => Array(site.exclude).map(&:dup), "include" => Array(site.include).map(&:dup) }
+        { "source" => String.new(site.source), "exclude" => patterns(site.exclude), "include" => patterns(site.include) }
+      end
+
+      def patterns(values)
+        Array(values).map do |value|
+          case value
+          when String then String.new(value)
+          when Regexp then Regexp.new(value)
+          else LayoutSelection.key(value)
+          end
+        end.uniq
       end
 
       # Whether `LayoutReader` can read `relative` (to a layouts directory)
@@ -418,6 +430,7 @@ module Jekyll
       # notice. No rules recorded, or an error, counts as read.
       def layout_entry?(rules, relative)
         return true if rules.nil?
+        return rules.any? { |part| layout_entry?(part, relative) } if rules.is_a?(Array)
         return false if relative.split("/").any? { |part| part.start_with?(".") } || relative.end_with?(".")
         return true if directory_rule?(rules, relative)
 
@@ -480,9 +493,8 @@ module Jekyll
 
       # A page's output path, under the destination's real path so a
       # symlinked destination is the same output and another one is not.
-      def output_path(page)
-        dest = page.site.dest
-        relative = page.destination(dest).delete_prefix(File.join(dest, ""))
+      def output_path(page, dest = page.site.dest)
+        relative = File.path(page.destination(dest)).delete_prefix(File.join(dest, ""))
         File.join(resolve(dest), relative)
       end
 
@@ -543,18 +555,105 @@ module Jekyll
     # hook (`:post_read`, a generator) may still change `site.exclude`.
     module LayoutReadSnapshot
       def read
-        site.instance_variable_set(:@carve_layout_filter, IncludeEdges.layout_filter(site))
-        super
+        return super unless site.incremental?
+
+        filter = IncludeEdges.layout_filter(site)
+        super.tap do |layouts|
+          layouts.extend(ReaderMap)
+          layouts.instance_variable_set(:@carve_layout_filter, filter)
+          site.instance_variable_set(:@carve_layout_filter, filter)
+          layouts.each do |name, layout|
+            next if layout.instance_variable_defined?(:@carve_read_state)
+
+            layout.instance_variable_set(:@carve_reader_name, String.new(name)) if name.is_a?(String)
+            layout.instance_variable_set(:@carve_layout_filter, filter)
+            layout.instance_variable_set(:@carve_read_state, [String.new(File.path(layout.path)), IncludeEdges.state(layout.path)])
+          end
+          site.carve_fresh_reader(layouts, filter)
+        end
       end
     end
 
     module CycleSafeRegenerator
+      # Jekyll memoizes this setting even when a reused site changes mode.
+      def disabled?
+        self.disabled = !site.incremental?
+      end
+
+      def write_metadata
+        site.carve_finish_writes unless disabled?
+        super
+      end
+
       # A Carve page about to render settles its edges here, once per key and
       # build, before any render hook or Liquid registers edges.
       def regenerate?(document)
         result = super
-        forget_carve_edges(document) if result && !disabled? && (document.is_a?(Page) || document.is_a?(Document))
+        if document.is_a?(StaticFile) && (site.carve_retry? || carve_pending.key?(document))
+          # StaticFile also caches mtimes at whole-second precision.
+          document.class.mtimes.delete(document.path)
+          return true
+        end
+        return result if disabled? || !(document.is_a?(Page) || document.is_a?(Document))
+
+        result ||= site.carve_retry? || carve_pending.key?(document)
+        if result
+          site.carve_before_hooks(document)
+          forget_carve_edges(document)
+        end
         result
+      end
+
+      # Jekyll replaces a source entry on an edit. Other destinations still
+      # need the inputs of their last render, even across that replacement.
+      def add(path)
+        retained = metadata[path]&.slice(IncludeEdges::OUTPUTS, "carve_suppliers", "carve_unwritten")
+        super.tap { metadata[path].merge!(retained) if retained }
+      end
+
+      def carve_reporting?(document)
+        Array(site.converters).grep(Jekyll::Carve::Converter).any? do |converter|
+          carve_reports.key?([converter.include_edges_key(document), document])
+        end
+      end
+
+      def check_carve_output(document, key)
+        return unless key && (entry = metadata[key])
+        return if document.is_a?(Document) && !document.write?
+        return if document.data["regenerate"] || (document.is_a?(Page) && document.asset_file?)
+
+        path = IncludeEdges.output_path(document)
+        snapshot = entry.dig(IncludeEdges::OUTPUTS, path)
+        if !OutputSnapshot.valid?(snapshot) || snapshot["destination"] != IncludeEdges.resolve(site.dest) ||
+           !File.exist?(path) || snapshot["requested"] != document.data["layout"]&.to_s ||
+           !snapshot["raw"].eql?(site.carve_raw_request) || site.carve_registrations(key) != snapshot["registered"] ||
+           output_changed?(snapshot, entry, document) || site.carve_graph.stale?(key)
+          site.carve_graph.changed(key)
+          carve_pending[document] = true
+        end
+      end
+
+      def carve_pending
+        @carve_pending ||= {}.compare_by_identity
+      end
+
+      def output_changed?(snapshot, entry, document)
+        return true unless snapshot["source"].eql?(entry["mtime"])
+        return true if LayoutReport.resolution_changed?(site, snapshot, document)
+
+        # A render hook may have supplied the layout. Check those names
+        # against today's reader before the hook has had a chance to run.
+        initial = snapshot["renderer"]
+        return true unless initial && initial.eql?(site.carve_renderer_inputs(snapshot))
+
+        layouts = snapshot["layouts"]
+        return true unless layouts && layouts.eql?(site.carve_layout_inputs(layouts.keys))
+
+        return true if snapshot.fetch("layout_files", {}).any? { |path, seen| !site.carve_file_state(path).eql?(seen) }
+
+        [snapshot["includes"], snapshot["indirect"]].compact.any? do |inputs|
+          inputs.any? { |path, seen| !site.carve_file_state(path).eql?(seen) }
+        end
       end
 
       def clear_cache
@@ -569,6 +668,9 @@ module Jekyll
       end
 
       def add_dependency(path, dependency)
+        path = String.new(path) if path.is_a?(String) && !path.instance_of?(String)
+        dependency = String.new(dependency) if dependency.is_a?(String) && !dependency.instance_of?(String)
+        site.carve_dependency(path, dependency) unless disabled?
         IncludeEdges.refresh(self, dependency) unless disabled?
         super
       end
@@ -602,5 +704,7 @@ module Jekyll
   end
 end
 
+Jekyll::Renderer.prepend(Jekyll::Carve::LayoutUse)
+Jekyll::Site.prepend(Jekyll::Carve::RetryBuild)
 Jekyll::Regenerator.prepend(Jekyll::Carve::CycleSafeRegenerator)
 Jekyll::LayoutReader.prepend(Jekyll::Carve::LayoutReadSnapshot)
