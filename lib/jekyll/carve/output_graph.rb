@@ -15,6 +15,7 @@ module Jekyll
         @producers = Set.new
         @previous = Set.new
         site.regenerator.metadata.each_value do |entry|
+          entry.delete("carve_unwritten") unless entry["carve_unwritten"].is_a?(Hash)
           outputs = entry[IncludeEdges::OUTPUTS]
           next unless outputs
 

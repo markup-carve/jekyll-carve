@@ -231,6 +231,7 @@ module Jekyll
         return after if @carve_before.eql?(after)
 
         # Store only direct inputs of this producer, including alias chains.
+        regenerator.add(source) if !regenerator.metadata.key?(source) && File.file?(source)
         entry = regenerator.metadata[source]
         inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
         entry["carve_layout_inputs"] = inputs if entry
@@ -254,6 +255,11 @@ module Jekyll
         return true if @carve_writes&.include?(name)
 
         @carve_before && !@carve_before[name].eql?(layouts.key?(name) ? carve_layout_identity(layouts.fetch(name)) : nil)
+      end
+
+      def carve_hook_inputs
+        keys = (@carve_reads - @carve_writes).filter_map { |name| LayoutSelection.key(name) }
+        carve_layout_inputs(keys)
       end
 
       def carve_layout_producers(name)

@@ -380,4 +380,72 @@ RSpec.describe "Late incremental render decisions" do
     current.process
     expect(current.pages.first.output).to include("hello")
   end
+
+  it "keeps aliases read with dig through a forced producer" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.sort_by!(&:name) if current.config["forced_chain_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["forced_chain_spec"]
+
+      layouts = page.site.layouts
+      layouts["middle"] = layouts["plain"] if page.name == "a.md"
+      layouts["base"] = layouts.dig("middle") if page.name == "b.md"
+    end
+    write("a.md", "---\n---\nproducer")
+    write("b.md", "---\nregenerate: true\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("z.crv", "---\nlayout: base\n---\nconsumer")
+    2.times do
+      site("forced_chain_spec" => true).process
+      expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+    end
+  end
+
+  it "refreshes an unchanged consumer when its producer changes layout data" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["notice_spec"] && page.name == "a.md"
+
+      page.site.layouts["base"].data["notice"] = page.data["note"]
+    end
+    write("_layouts/base.html", "{{ content }}")
+    write("z.crv", "---\nlayout: base\n---\n{{ layout.notice }}")
+    %w[red blue].each do |color|
+      write("a.md", "---\nnote: #{color}\n---\nproducer")
+      site("notice_spec" => true).process
+      expect(File.read(File.join(@out, "z.html"))).to include(color)
+    end
+  end
+
+  it "remembers a missing preferred alias when a fallback was used" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["preferred_spec"]
+
+      layouts = page.site.layouts
+      layouts["base"] = layouts["preferred"] || layouts["fallback"]
+    end
+    write("pg.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/fallback.html", "<aside>{{ content }}</aside>")
+    site("preferred_spec" => true).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    site("preferred_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "rechecks relative includes when safe mode is enabled" do
+    write("dir/pg.crv", "---\n---\n{% include_relative part.html %}")
+    write("_store/part.html", "outside")
+    File.symlink("../_store/part.html", File.join(@source, "dir/part.html"))
+    site("safe" => false).process
+    expect { site("safe" => true).process }.to raise_error(IOError)
+  end
+
+  it "recovers from an invalid unwritten output map" do
+    write("_notes/pg.crv", "---\n---\nhello")
+    opts = { "collections" => { "notes" => { "output" => false } } }
+    site(**opts).process
+    current = site(**opts)
+    current.regenerator.metadata.fetch(current.in_source_dir("_notes/pg.crv"))["carve_unwritten"] = []
+    expect { current.process }.not_to raise_error
+  end
 end

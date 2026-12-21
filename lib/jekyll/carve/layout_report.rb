@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest/sha2"
+
 module Jekyll
   module Carve
     # Keep the filter for missing entries with the map that the reader
@@ -12,14 +14,18 @@ module Jekyll
         super
       end
 
-      def [](name)
-        @carve_reads&.add(name)
-        super
+      %i[[] fetch dig key? has_key? include? member? assoc].each do |method|
+        define_method(method) do |name, *rest, &block|
+          @carve_reads&.add(name) unless @carve_writes&.include?(name)
+          super(name, *rest, &block)
+        end
       end
 
-      def fetch(name, ...)
-        @carve_reads&.add(name)
-        super
+      %i[values_at fetch_values].each do |method|
+        define_method(method) do |*names, &block|
+          @carve_reads&.merge(names.reject { |name| @carve_writes&.include?(name) })
+          super(*names, &block)
+        end
       end
 
       def dup
@@ -89,7 +95,16 @@ module Jekyll
         parent = layout.data["layout"] if layout.respond_to?(:data)
         # Jekyll loads metadata before configured plugins. Store only
         # built-in types and distinguish unsupported keys from no parent.
-        { "file" => file, "parent" => self.class.key(parent), "has_parent" => !parent.nil? }
+        { "file" => file, "state" => self.class.state(layout), "parent" => self.class.key(parent), "has_parent" => !parent.nil? }
+      end
+
+      # Never deserialize plugin data or store plugin classes in metadata.
+      def self.state(layout)
+        data = layout.data if layout.respond_to?(:data)
+        content = layout.content if layout.respond_to?(:content)
+        Digest::SHA256.digest(Marshal.dump([data, content]))
+      rescue TypeError, ArgumentError
+        nil
       end
 
       def inputs(names)
@@ -288,7 +303,7 @@ module Jekyll
       def self.resolution_changed?(site, snapshot, page)
         return true unless snapshot["relative_base"] == relative_base(page)
         return true if snapshot["collections_dir"] != site.config["collections_dir"].to_s
-        return true if !snapshot["resolutions"].empty? && snapshot["safe"] != site.safe
+        return true if snapshot["safe"] != site.safe
         return true if snapshot.fetch("later_readers", {}).any? do |name, (rules, prior)|
           reader_files(site, name, rules) != prior
         end
@@ -392,6 +407,12 @@ module Jekyll
         rules = @rules[@name]
         if rules && rules != @original_rules && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
           @later_readers[@name] = [rules, self.class.reader_files(site, @name, rules)]
+        end
+        if local
+          site.carve_hook_inputs.each do |key, choice|
+            @inputs[key] = choice
+            @producers |= site.carve_layout_producers(key)
+          end
         end
         if local && first
           @initial.merge!(site.carve_original_inputs([@name]))
