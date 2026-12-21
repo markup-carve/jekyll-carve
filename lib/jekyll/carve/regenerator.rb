@@ -418,7 +418,7 @@ module Jekyll
           when Regexp then Regexp.new(value)
           else LayoutSelection.key(value)
           end
-        end
+        end.uniq
       end
 
       # Whether `LayoutReader` can read `relative` (to a layouts directory)
@@ -567,7 +567,7 @@ module Jekyll
 
             layout.instance_variable_set(:@carve_reader_name, String.new(name)) if name.is_a?(String)
             layout.instance_variable_set(:@carve_layout_filter, filter)
-            layout.instance_variable_set(:@carve_read_state, [layout.path, IncludeEdges.state(layout.path)])
+            layout.instance_variable_set(:@carve_read_state, [String.new(File.path(layout.path)), IncludeEdges.state(layout.path)])
           end
         end
       end

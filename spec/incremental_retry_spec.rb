@@ -771,4 +771,26 @@ RSpec.describe "Incremental output freshness" do
     site(**opts).process
     expect(File.read(File.join(@out, "notes/pg.html"))).to include("<main>")
   end
+
+  it "settles merged-reader layout ties independently in each destination" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      next unless doc.site.config["merged_dest_spec"]
+
+      doc.site.exclude = doc.site.exclude - ["default.crv"]
+      doc.site.layouts.merge!(Jekyll::LayoutReader.new(doc.site).read)
+    end
+    opts = { "merged_dest_spec" => true, "exclude" => ["default.crv"] }
+    link("_includes/x.crv", "_layouts/default.crv")
+    write("_includes/frag.crv", "frag\n\n{{ x.crv }}\n")
+    write("_notes/pg.crv", "---\nlayout: default\nrender_with_liquid: false\n---\n{{ ../_includes/frag.crv }}\n")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, **opts).process }
+    write("_includes/frag.crv", "frag alone\n")
+    destinations.each { |dest| site(dest, **opts).process }
+    write("_layouts/default.crv", "<main>{{ content }}</main>")
+    destinations.each do |dest|
+      site(dest, **opts).process
+      expect(File.read(File.join(dest, "notes/pg.html"))).to include("<main>")
+    end
+  end
 end

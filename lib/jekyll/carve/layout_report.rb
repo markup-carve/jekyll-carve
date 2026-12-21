@@ -66,6 +66,7 @@ module Jekyll
         file = layout.instance_variable_get(:@carve_read_state)
         unless file
           path = layout.path if layout.respond_to?(:path)
+          path = String.new(File.path(path)) if path
           file = [path, path && site.carve_file_state(path)]
         end
         parent = layout.data["layout"] if layout.respond_to?(:data)
@@ -268,6 +269,12 @@ module Jekyll
 
       def snapshot(destination)
         direct, indirect = @external.observations(@key, @dependencies, @files)
+        # A dropped include can still be the only way to observe a missing
+        # layout from a later reader. Each destination settles it separately.
+        Array(@entry[IncludeEdges::TIED]).each do |path|
+          next if File.file?(path)
+          direct[path] = @entry[IncludeEdges::WATCH][path] unless direct.key?(path)
+        end
         paths = direct.keys | indirect.keys | @files.keys
         {
           "filter" => @rules.empty? ? nil : @reader,
@@ -310,7 +317,8 @@ module Jekyll
             @inputs.merge!(selection) if selection[canonical]&.fetch("file") == [path, seen]
           end
         elsif layout.respond_to?(:path) && layout.path
-          @files[layout.path] = site.carve_layout_state(layout.path, IncludeEdges.state(layout.path))
+          path = String.new(File.path(layout.path))
+          @files[path] = site.carve_layout_state(path, IncludeEdges.state(path))
         end
         request(site, site.layouts, layout.data["layout"])
       end

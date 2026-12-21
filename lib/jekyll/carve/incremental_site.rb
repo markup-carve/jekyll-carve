@@ -145,7 +145,7 @@ module Jekyll
           carve_graph
           source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
           regenerator.carve_pending[document] = true if regenerator.metadata.dig(source_key, "carve_supplies_layouts")
-          before_layouts = layouts.dup
+          before_layouts = carve_layout_signature
           converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
           @carve_other_document = !converter
           return super unless converter
@@ -170,18 +170,26 @@ module Jekyll
       ensure
         if before_layouts && document.output && (entry = regenerator.metadata[source_key])
           # A later page may rely on a layout alias installed by this hook.
-          unless before_layouts == layouts
+          after_layouts = carve_layout_signature
+          unless before_layouts == after_layouts
             (before_layouts.keys | layouts.keys).each do |name|
-              @carve_producers[name] = entry unless before_layouts[name].equal?(layouts[name])
+              @carve_producers[name] = entry unless before_layouts[name] == after_layouts[name]
             end
           end
         end
         if document.output && @carve_graph
           @carve_graph.rendered(@carve_key, document) if @carve_key
-          @carve_graph.after_render
+          @carve_graph.after_render unless before_layouts == after_layouts
         end
         @carve_other_document = @carve_keys = nil
         @carve_document = @carve_initial = @carve_requested = @carve_key = nil
+      end
+
+      def carve_layout_signature
+        layouts.transform_values do |layout|
+          parent = layout.data["layout"] if layout.respond_to?(:data)
+          [layout.object_id, LayoutSelection.key(parent)]
+        end
       end
 
       def carve_layout_consumer(name)
