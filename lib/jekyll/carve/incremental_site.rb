@@ -5,6 +5,13 @@ module Jekyll
     # A failed process may have advanced metadata for any subset of the
     # site, even when no output was written. Retry through a complete pass
     # without rolling back plugin changes or already written files.
+    module DeferredOutput
+      def output
+        site.carve_post_render_output(self)
+        super
+      end
+    end
+
     module RetryBuild
       def render
         return super unless incremental?
@@ -12,6 +19,8 @@ module Jekyll
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_root = IncludeEdges.resolve(dest)
         @carve_producers = {}
+        @carve_supplier_records = {}
+        @carve_replayed = false
         @carve_original = @carve_selection = nil
         @carve_signature = nil
         @carve_fingerprints = {}.compare_by_identity
@@ -25,9 +34,10 @@ module Jekyll
         @carve_unwritten = {}
         @carve_reports = {}.compare_by_identity
         super.tap do
+          @carve_post_render = false
           carve_graph.final_destinations
-          unless @carve_replay.empty?
-            carve_replay_writers
+          carve_replay_writers unless @carve_replay.empty?
+          if @carve_replayed
             converters.grep(Jekyll::Carve::Converter).each do |converter|
               converter.reconcile_include_edges(self)
               converter.check_lint!
@@ -35,6 +45,19 @@ module Jekyll
           end
           carve_graph.retire_outputs
         end
+      ensure
+        @carve_post_render = false
+      end
+
+      def carve_post_render!
+        @carve_post_render = true if incremental?
+      end
+
+      def carve_post_render_output(document)
+        return unless @carve_post_render && !@carve_replaying && @carve_skipped.key?(document)
+
+        carve_require_writer(document)
+        carve_replay_writers
       end
 
       attr_reader :carve_original_rules, :carve_original_map
@@ -182,7 +205,11 @@ module Jekyll
       def process
         regenerator.disabled?
         regenerator.carve_pending.clear
-        return super unless incremental?
+        unless incremental?
+          @carve_failed ||= Set.new
+          @carve_failed.add(IncludeEdges.resolve(dest))
+          return super
+        end
 
         @carve_templates = nil
         @carve_external = BuildDependencies.new(regenerator)
@@ -263,14 +290,17 @@ module Jekyll
             @carve_graph.after_render
           end
         end
-        @carve_skipped[document] = payload if @carve_candidate && !before_layouts
+        if @carve_candidate && !before_layouts
+          document.extend(DeferredOutput) unless document.is_a?(DeferredOutput)
+          @carve_skipped[document] = payload
+        end
         @carve_candidate = @carve_before = nil
         @carve_other_document = @carve_keys = nil
         @carve_document = @carve_initial = @carve_requested = @carve_key = nil
       end
 
       def carve_replay_writers
-        @carve_replaying = true
+        @carve_replayed = @carve_replaying = true
         render_regenerated(*@carve_replay.shift) until @carve_replay.empty?
       ensure
         @carve_replaying = false
@@ -290,11 +320,12 @@ module Jekyll
         end
         @carve_supplier_keys = @carve_before.keys.map { |name| LayoutSelection.key(name) } if @carve_reads.enumerated
         changed = names.select { |name| carve_update_identity(name) }
+        changed |= @carve_writes.to_a
         if changed.empty?
           if !@carve_key && (@carve_reads.enumerated || !@carve_reads.empty?)
             carve_save_supplier(source, [])
           else
-            regenerator.metadata.dig(source, "carve_suppliers")&.delete(@carve_root)
+            regenerator.metadata.dig(source, "carve_suppliers")&.delete(@carve_root) unless @carve_supplier_records.key?(source)
           end
           return false
         end
@@ -317,15 +348,23 @@ module Jekyll
           if !@carve_key && @carve_reads.enumerated
             enumerated = @carve_supplier_keys
           end
-          records[@carve_root] = {
+          siblings = (@carve_supplier_records[source] ||= [])
+          records[@carve_root] = siblings
+          siblings << {
             "inputs" => inputs,
             "lookups" => @carve_key ? {} : carve_supplier_lookups,
             "enumerated" => enumerated,
-            "names" => (changed - local).map { |name| LayoutSelection.key(name) }.compact,
-            "local" => (changed & local).map { |name| LayoutSelection.key(name) }.compact
+            "names" => carve_supplier_names(changed - local),
+            "local" => carve_supplier_names(changed & local)
           }
         end
         true
+      end
+
+      def carve_supplier_names(names)
+        return if names.any? { |name| !name.nil? && LayoutSelection.key(name).nil? }
+
+        names.map { |name| LayoutSelection.key(name) }
       end
 
       def carve_supplier_lookups
@@ -397,4 +436,9 @@ module Jekyll
       end
     end
   end
+end
+
+
+Jekyll::Hooks.register :site, :post_render, priority: 1000 do |site|
+  site.carve_post_render!
 end

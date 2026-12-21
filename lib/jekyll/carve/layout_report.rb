@@ -309,7 +309,7 @@ module Jekyll
       end
 
       def self.layout_keys?(names)
-        names.is_a?(Array) && names.all? { |name| !LayoutSelection.key(name).nil? }
+        names.is_a?(Array) && names.all? { |name| name.nil? || !LayoutSelection.key(name).nil? }
       end
 
       def self.filter?(filter)

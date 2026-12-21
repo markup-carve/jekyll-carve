@@ -79,8 +79,6 @@ module Jekyll
 
       def final_destinations
         @document_paths.each_key do |document|
-          next if document.is_a?(StaticFile)
-
           rendered(@sources[document], document)
         end
       end
@@ -89,7 +87,7 @@ module Jekyll
         old = @document_paths[document]
         return unless old
 
-        current = IncludeEdges.output_path(document)
+        current = IncludeEdges.output_path(document, @site.dest)
         return if old == current
 
         @site.carve_require_writer(document)
@@ -162,7 +160,13 @@ module Jekyll
           records = entry["carve_suppliers"]
           if records.is_a?(Hash)
             active = records.key?(@destination) ? [records[@destination]] : records.values
-            active.each { |record| index_supplier(source, record) }
+            active.each do |siblings|
+              if siblings.is_a?(Array) && !siblings.empty?
+                siblings.each { |record| index_supplier(source, record) }
+              else
+                @producers.add(source)
+              end
+            end
           else
             @producers.add(source) unless records.nil?
             entry.delete("carve_suppliers")

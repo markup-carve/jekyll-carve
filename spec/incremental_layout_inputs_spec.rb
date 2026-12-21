@@ -476,4 +476,76 @@ RSpec.describe "Incremental layout inputs" do
       expect(File.read(File.join(@out, "z.html"))).to include("<main>")
     end
   end
+
+  it "applies site transformations once to output needed after a move" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["footer_move_spec"]
+
+      page = current.pages.first
+      page.data["permalink"] = "/moved.html"
+      page.instance_variable_set(:@url, nil)
+      page.instance_variable_set(:@destination, nil)
+      page.output += "footer" if page.output
+    end
+    write("pg.crv", "---\n---\nhello")
+    site.process
+    site("footer_move_spec" => true).process
+    expect(File.read(File.join(@out, "moved.html"))).to match(/hello.*footer\z/m)
+  end
+
+  it "rebuilds after a full pass changed the output on a reused site" do
+    write("pg.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/base.html", "<main>{{ content }}</main>")
+    current = site
+    current.process
+    current.config["incremental"] = false
+    current.exclude << "base.html"
+    current.process
+    current.config["incremental"] = true
+    current.exclude.delete("base.html")
+    current.process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "rechecks static writers moved by site hooks" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["static_move_spec"]
+
+      asset = current.static_files.find { |file| file.name == "asset.html" }
+      asset.define_singleton_method(:destination) { |dest| File.join(dest, "pg.html") }
+    end
+    write("pg.crv", "---\nregenerate: true\n---\nhello")
+    write("asset.html", "static")
+    site.process
+    site("static_move_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to eq("static")
+  end
+
+  it "keeps the later assignment of the same layout object" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["same_object_spec"] && page.extname == ".md"
+
+      page.site.layouts["base"] = page.site.layouts["plain"]
+    end
+    %w[a b].each { |name| write("#{name}.md", "---\n---\nproducer") }
+    write("z.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    site("same_object_spec" => true).process
+    site("same_object_spec" => true, "exclude" => ["a.md"]).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "restores a nil-keyed supplier for a new Liquid consumer" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["nil_supplier_spec"] && page.name == "a.md"
+
+      page.site.layouts[nil] = page.site.layouts["plain"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "---\nlabel: shown\n---\n{{ content }}")
+    site("nil_supplier_spec" => true).process
+    write("z.crv", "---\n---\n{{ layout.label }}")
+    site("nil_supplier_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("shown")
+  end
 end
