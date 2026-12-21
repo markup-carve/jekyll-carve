@@ -11,6 +11,8 @@ module Jekyll
 
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_producers = {}
+        @carve_skipped = {}.compare_by_identity
+        @carve_replay = []
         @carve_files = {}
         @carve_layout_states = {}
         @carve_graph = nil
@@ -66,7 +68,15 @@ module Jekyll
         carve_layout_report(@carve_document).inclusion(path, state) if @carve_key
       end
 
+      def carve_require_writer(writer)
+        regenerator.carve_pending[writer] = true
+        @carve_replay << [writer, @carve_skipped.delete(writer)] if @carve_skipped.key?(writer)
+      end
+
       def carve_before_hooks(document)
+        if @carve_candidate.equal?(document)
+          @carve_before ||= carve_layout_signature
+        end
         return unless carve_rendering?(document)
 
         @carve_initial.before_hooks
@@ -140,49 +150,65 @@ module Jekyll
       # Only decide freshness at render time. The write pass must use the
       # same decision even after reconciliation advances the snapshots.
       def render_regenerated(document, payload)
-        unless regenerator.disabled?
-          @carve_external.before_documents
-          carve_graph
-          source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
-          regenerator.carve_pending[document] = true if regenerator.metadata.dig(source_key, "carve_supplies_layouts")
-          before_layouts = carve_layout_signature
-          converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
-          @carve_other_document = !converter
-          return super unless converter
+        return super if regenerator.disabled?
 
-          @carve_document = document
-          @carve_reader_filter = IncludeEdges.layout_filter(self)
-          @carve_key = converter.include_edges_key(document)
-          @carve_keys = [@carve_key, in_source_dir(document.relative_path)]
-          if document.is_a?(Page) && document.path.is_a?(String) && !document.path.include?("\0")
-            @carve_keys << in_source_dir(document.path)
-            @carve_keys << in_source_dir(config["collections_dir"], document.path) if document.data["collection"]
-          end
-          requested = document.data["layout"]
-          @carve_requested = String.new(requested.to_s) unless requested.nil?
-          @carve_raw = LayoutSelection.key(requested)
-          initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
-          @carve_effective = LayoutSelection.new(self, layouts)
-          @carve_initial = initial.equal?(layouts) ? @carve_effective : LayoutSelection.new(self, initial)
-          regenerator.check_carve_output(document, @carve_key)
+        carve_track_render(document, payload) { super }
+        return if @carve_replaying || @carve_replay.empty?
+
+        carve_replay_writers
+      end
+
+      def carve_track_render(document, payload)
+        @carve_external.before_documents
+        carve_graph
+        source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
+        regenerator.carve_pending[document] = true if regenerator.metadata.dig(source_key, "carve_supplies_layouts")
+        @carve_candidate = document
+        converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
+        @carve_other_document = !converter
+        return yield unless converter
+        @carve_document = document
+        @carve_reader_filter = IncludeEdges.layout_filter(self)
+        @carve_key = converter.include_edges_key(document)
+        @carve_keys = [@carve_key, in_source_dir(document.relative_path)]
+        if document.is_a?(Page) && document.path.is_a?(String) && !document.path.include?("\0")
+          @carve_keys << in_source_dir(document.path)
+          @carve_keys << in_source_dir(config["collections_dir"], document.path) if document.data["collection"]
         end
-        super
+        requested = document.data["layout"]
+        @carve_requested = String.new(requested.to_s) unless requested.nil?
+        @carve_raw = LayoutSelection.key(requested)
+        initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
+        @carve_effective = LayoutSelection.new(self, layouts)
+        @carve_initial = initial.equal?(layouts) ? @carve_effective : LayoutSelection.new(self, initial)
+        regenerator.check_carve_output(document, @carve_key)
+        yield
       ensure
+        before_layouts = @carve_before
         if before_layouts && document.output && (entry = regenerator.metadata[source_key])
           # A later page may rely on a layout alias installed by this hook.
           after_layouts = carve_layout_signature
-          unless before_layouts == after_layouts
+          unless before_layouts.eql?(after_layouts)
             (before_layouts.keys | layouts.keys).each do |name|
-              @carve_producers[name] = entry unless before_layouts[name] == after_layouts[name]
+              @carve_producers[name] = entry unless before_layouts[name].eql?(after_layouts[name])
             end
           end
         end
         if document.output && @carve_graph
           @carve_graph.rendered(@carve_key, document) if @carve_key
-          @carve_graph.after_render unless before_layouts == after_layouts
+          @carve_graph.after_render unless before_layouts.eql?(after_layouts)
         end
+        @carve_skipped[document] = payload if @carve_candidate && !before_layouts
+        @carve_candidate = @carve_before = nil
         @carve_other_document = @carve_keys = nil
         @carve_document = @carve_initial = @carve_requested = @carve_key = nil
+      end
+
+      def carve_replay_writers
+        @carve_replaying = true
+        render_regenerated(*@carve_replay.shift) until @carve_replay.empty?
+      ensure
+        @carve_replaying = false
       end
 
       def carve_layout_signature

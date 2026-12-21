@@ -204,11 +204,13 @@ module Jekyll
         @initial = requested && requested != "none" ? site.carve_initial_inputs([requested]) : {}
         @incomplete = !requested.nil? && @raw.nil?
         @data_choice = site.carve_initial_inputs([@raw]) unless @raw.nil?
+        @later_readers = {}
         @resolutions = {}
         @dependencies = {}
       end
 
-      def liquid_data
+      def liquid_data(site)
+        site.carve_layout_consumer(@raw) if @data_choice
         @initial.merge!(@data_choice) if @data_choice
       end
 
@@ -224,6 +226,9 @@ module Jekyll
       end
 
       def self.resolution_changed?(site, snapshot)
+        return true if snapshot.fetch("later_readers", {}).any? do |name, (rules, prior)|
+          reader_files(site, name, rules) != prior
+        end
         return true if snapshot["filter"] && snapshot["filter"] != IncludeEdges.layout_filter(site)
         return true if snapshot.fetch("registrations", {}).any? { |key, inputs| site.carve_registrations(key) != inputs }
 
@@ -277,6 +282,7 @@ module Jekyll
         end
         paths = direct.keys | indirect.keys | @files.keys
         {
+          "later_readers" => @later_readers,
           "filter" => @rules.empty? ? nil : @reader,
           "registrations" => paths.to_h { |path| [path, @external.initial(path)] },
           "destination" => destination, "registered" => @external.initial(@key),
@@ -286,6 +292,24 @@ module Jekyll
           "requested" => @requested, "renderer" => @initial,
           "layouts" => @inputs, "layout_files" => @files
         }
+      end
+
+      # A hook may read a different set of layouts than the initial map.
+      # Observe candidates even when the lookup currently has no match.
+      def self.reader_files(site, name, rules)
+        IncludeEdges.layout_dirs(site).flat_map do |dir|
+          parent = File.dirname(File.join(dir, name))
+          next [] unless File.directory?(parent)
+
+          Dir.children(parent).sort.filter_map do |file|
+            next unless File.basename(file, ".*") == File.basename(name)
+
+            path = File.join(parent, file)
+            next unless IncludeEdges.layout_entry?(rules, path.delete_prefix(dir))
+
+            [path, IncludeEdges.state(path)]
+          end
+        end
       end
 
       def request(site, map, name, first: false)
@@ -299,6 +323,10 @@ module Jekyll
         site.carve_layout_consumer(@name)
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
+        rules = @rules[@name]
+        if rules && rules != @reader && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
+          @later_readers[@name] = [rules, self.class.reader_files(site, @name, rules)]
+        end
         if first
           @initial.merge!(site.carve_initial_inputs([@name]))
         else
@@ -388,7 +416,7 @@ module Jekyll
     module LayoutUse
       def render_document
         if site.carve_rendering?(document) && site.regenerator.carve_reporting?(document) && document.render_with_liquid?
-          site.carve_layout_report(document).liquid_data
+          site.carve_layout_report(document).liquid_data(site)
         end
         super
       end

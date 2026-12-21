@@ -602,7 +602,11 @@ module Jekyll
       # need the inputs of their last render, even across that replacement.
       def add(path)
         outputs = metadata.dig(path, IncludeEdges::OUTPUTS)
-        super.tap { metadata[path][IncludeEdges::OUTPUTS] = outputs if outputs }
+        producer = metadata.dig(path, "carve_supplies_layouts")
+        super.tap do
+          metadata[path][IncludeEdges::OUTPUTS] = outputs if outputs
+          metadata[path]["carve_supplies_layouts"] = true if producer
+        end
       end
 
       def carve_reporting?(document)

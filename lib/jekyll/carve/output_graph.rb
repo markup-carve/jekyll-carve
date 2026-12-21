@@ -56,7 +56,7 @@ module Jekyll
         @document_paths[document] = current
         @stale.add(@owners[current]) if @owners[current]
         @owners[current] = key
-        @other_writers[current]&.each { |writer| @site.regenerator.carve_pending[writer] = true }
+        @other_writers[current]&.each { |writer| @site.carve_require_writer(writer) }
         changed(key)
       end
 
