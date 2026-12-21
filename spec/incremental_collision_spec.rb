@@ -672,4 +672,57 @@ RSpec.describe "Late incremental render decisions" do
     %w[first second].each { |step| site("false_key_spec" => step).process }
     expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
   end
+
+  it "replays a supplier when a missing child appears with a parent" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["missing_child_spec"] && page.name == "a.md"
+
+      page.site.layouts["base"] = page.site.layouts["plain"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\nlayout: child\n---\nhello")
+    site("missing_child_spec" => true).process
+    write("_layouts/child.html", "---\nlayout: base\n---\n{{ content }}")
+    site("missing_child_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "keeps the registering consumer's edges when a forced intermediary rerenders" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["forced_edge_spec"] && page.name == "a.crv"
+
+      a, b, data = %w[a.crv b.crv _data_file].map { |file| page.site.in_source_dir(file) }
+      page.site.regenerator.add_dependency(a, b)
+      page.site.regenerator.add_dependency(b, data)
+      page.content = File.read(data)
+    end
+    write("a.crv", "---\n---\nblank")
+    write("b.crv", "---\nregenerate: true\n---\nhello")
+    write("_data_file", "old")
+    destinations = [@out, "#{@out}2"]
+    2.times { destinations.each { |dest| site(dest, "forced_edge_spec" => true).process } }
+    write("_data_file", "new")
+    destinations.each do |dest|
+      site(dest, "forced_edge_spec" => true).process
+      expect(File.read(File.join(dest, "a.html"))).to include("new")
+    end
+  end
+
+  it "observes layout enumeration and rejects malformed filter metadata" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["enum_spec"]
+
+      page.data["layout"] = page.site.layouts.keys.include?("preferred") ? "preferred" : "none"
+    end
+    write("pg.crv", "---\n---\nhello")
+    site("enum_spec" => true).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    current = site("enum_spec" => true)
+    current.process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+    entry = current.regenerator.metadata.fetch(current.in_source_dir("pg.crv"))
+    record = entry.fetch("carve_outputs").values.first
+    expect(Jekyll::Carve::OutputSnapshot.valid?(record.merge("filter" => false))).to be(false)
+  end
 end

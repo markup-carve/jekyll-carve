@@ -85,20 +85,25 @@ module Jekyll
       def carve_before_hooks(document)
         if @carve_candidate.equal?(document)
           @carve_original.before_hooks
+          if carve_rendering?(document)
+            @carve_initial.before_hooks
+            @carve_effective.before_hooks unless @carve_initial.equal?(@carve_effective)
+          end
           @carve_before = @carve_signature ||= carve_layout_signature
           layouts.extend(ReaderMap) if layouts.instance_of?(Hash) && !layouts.frozen? && !layouts.is_a?(ReaderMap)
           @carve_observed_map = layouts
           @carve_reads = Set.new
           @carve_writes = Set.new
           if layouts.respond_to?(:carve_reads=) && !layouts.frozen?
+            layouts.carve_enumerated = false
             layouts.carve_reads = @carve_reads
             layouts.carve_writes = @carve_writes
           end
         end
-        return unless carve_rendering?(document)
+      end
 
-        @carve_initial.before_hooks
-        @carve_effective.before_hooks unless @carve_initial.equal?(@carve_effective)
+      def carve_enumerated?
+        @carve_observed_map.respond_to?(:carve_enumerated) && @carve_observed_map.carve_enumerated
       end
 
       def carve_dependency(key, path)

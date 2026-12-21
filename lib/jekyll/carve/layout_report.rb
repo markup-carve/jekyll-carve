@@ -7,7 +7,18 @@ module Jekyll
     # Keep the filter for missing entries with the map that the reader
     # returned. Hash#replace otherwise leaves the old map's attributes intact.
     module ReaderMap
-      attr_accessor :carve_reads, :carve_writes
+      attr_accessor :carve_reads, :carve_writes, :carve_enumerated
+
+      %i[keys values each each_pair each_key each_value map find
+         to_a to_h size length empty? value? has_value?].each do |method|
+        define_method(method) do |*args, &block|
+          if @carve_reads
+            @carve_enumerated = true
+            @carve_reads.merge(Hash.instance_method(:keys).bind_call(self))
+          end
+          super(*args, &block)
+        end
+      end
 
       def delete(name, &block)
         @carve_writes&.add(name)
@@ -199,9 +210,8 @@ module Jekyll
           key = pending.pop
           next unless seen.add?(key)
 
-          next if @writable.include?(key)
-
-          edges = @regenerator.site.carve_graph.covered?(key) ? @edges.fetch(key, {}).keys : targets(key)
+          covered = @writable.include?(key) || @regenerator.site.carve_graph.covered?(key)
+          edges = covered ? @edges.fetch(key, {}).keys : targets(key)
           edges.each do |path|
             next if path == root || states.key?(path)
 
@@ -244,12 +254,21 @@ module Jekyll
 
       def self.valid?(record)
         record.is_a?(Hash) && record["destination"].is_a?(String) &&
-          record.key?("source") && record.key?("safe") &&
+          record.key?("source") && [true, false].include?(record["safe"]) &&
+          record.key?("filter") && (record["filter"].nil? || filter?(record["filter"])) &&
           MAPS.all? { |field| record[field].is_a?(Hash) } &&
           selections?(record["renderer"]) && selections?(record["layouts"]) &&
           coverage?(record) && paths?(record["producers"]) && resolutions?(record["resolutions"]) &&
           readers?(record["later_readers"]) &&
           %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
+      end
+
+      def self.filter?(filter)
+        filter.is_a?(Hash) && filter["source"].is_a?(String) &&
+          %w[include exclude].all? do |name|
+            values = filter[name]
+            values.is_a?(Array) && values.all? { |value| value.is_a?(String) || value.is_a?(Regexp) }
+          end
       end
 
       def self.coverage?(record)
@@ -277,7 +296,7 @@ module Jekyll
       def self.readers?(records)
         records.all? do |name, pair|
           name.is_a?(String) && IncludeEdges.layout_key?(name) && pair.is_a?(Array) &&
-            pair.size == 2 && pair.last.is_a?(Array) && [pair.first].flatten.all? { |rules| rules.is_a?(Hash) }
+            pair.size == 2 && pair.last.is_a?(Array) && [pair.first].flatten.all? { |rules| filter?(rules) }
         end
       end
     end
@@ -330,6 +349,7 @@ module Jekyll
       end
 
       def self.resolution_changed?(site, snapshot, page)
+        return true if snapshot["enumerated"] && !snapshot["enumerated"].eql?(site.layouts.keys)
         return true unless snapshot["relative_base"] == relative_base(page)
         return true if snapshot["collections_dir"] != site.config["collections_dir"].to_s
         return true if snapshot["safe"] != site.safe
@@ -391,7 +411,7 @@ module Jekyll
         paths = direct.keys | indirect.keys | @files.keys
         {
           "relative_base" => @relative_base, "producers" => @producers, "collections_dir" => @collections_dir,
-          "safe" => @safe, "later_readers" => @later_readers,
+          "enumerated" => @enumerated, "safe" => @safe, "later_readers" => @later_readers,
           "filter" => @rules.empty? ? nil : @reader,
           "registrations" => paths.to_h { |path| [path, @external.initial(path)] },
           "destination" => destination, "registered" => @external.initial(@key),
@@ -422,6 +442,10 @@ module Jekyll
       end
 
       def hook_inputs(site)
+        if site.carve_enumerated?
+          @enumerated = site.layouts.keys.map { |name| LayoutSelection.key(name) }
+          @incomplete = true if @enumerated.include?(nil)
+        end
         inputs = site.carve_hook_inputs
         unless inputs
           @incomplete = true
