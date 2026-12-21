@@ -180,4 +180,116 @@ RSpec.describe "Late incremental render decisions" do
     current.process
     expect(File.read(output)).to include("hello")
   end
+
+  it "propagates through a dependency already stale from a collision" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      next unless doc.site.config["collision_chain_spec"]
+
+      a, b, c = %w[a.crv b.crv c.crv].map { |file| doc.site.in_source_dir("_notes", file) }
+      doc.site.regenerator.add_dependency(a, b) if doc.path == a
+      doc.site.regenerator.add_dependency(b, c) if doc.path == b
+      doc.content = doc.site.layouts.key?("late") ? "new" : "old"
+    end
+    write("_notes/a.crv", "---\n---\nblank")
+    write("_notes/b.crv", "---\npermalink: /collision/\n---\nhello")
+    write("_notes/c.crv", "---\nlayout: late\n---\nhello")
+    write("other.md", "---\npermalink: /collision/\n---\nother")
+    site("collision_chain_spec" => true).process
+    write("_layouts/late.html", "<aside>{{ content }}</aside>")
+    site("collision_chain_spec" => true).process
+    expect(File.read(File.join(@out, "notes/a.html"))).to include("new")
+  end
+
+  it "observes new edges through a skipped writer in both destinations" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["added_edge_spec"] && page.data["take"]
+
+      a, b, data = %w[a.crv b.crv _data_file].map { |file| page.site.in_source_dir(file) }
+      page.site.regenerator.add_dependency(a, b)
+      page.site.regenerator.add_dependency(b, data)
+      page.content = File.read(data)
+    end
+    write("a.crv", "---\n---\nblank")
+    write("b.crv", "---\n---\nhello")
+    write("_data_file", "old")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "added_edge_spec" => true).process }
+    write("a.crv", "---\ntake: true\n---\ntext")
+    destinations.each { |dest| site(dest, "added_edge_spec" => true).process }
+    write("_data_file", "new")
+    destinations.reverse_each do |dest|
+      site(dest, "added_edge_spec" => true).process
+      expect(File.read(File.join(dest, "a.html"))).to include("new")
+    end
+  end
+
+  it "restores a static writer after a Carve page temporarily owns the path" do
+    write("pg.crv", "---\n---\ncarved")
+    write("pg.html", "static")
+    site.process
+    site("exclude" => ["pg.html"]).process
+    site("exclude" => ["pg.crv"]).process
+    expect(File.read(File.join(@out, "pg.html"))).to eq("static")
+  end
+
+  it "rechecks the collection root for relative Liquid includes" do
+    write("pg.crv", "---\ncollection: news\n---\n{% include_relative header.html %}")
+    write("one/header.html", "old")
+    write("two/header.html", "new")
+    %w[one two].each { |root| site("collections_dir" => root).process }
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  it "retires a producer once its consumer leaves the build" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["retired_spec"] && page.data["maker"]
+
+      page.site.layouts["base"] = page.site.layouts["default"]
+    end
+    write("a.md", "---\nmaker: true\n---\nmaker")
+    write("b.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/default.html", "{{ content }}")
+    site("retired_spec" => true).process
+    write("a.md", "---\n---\nplain")
+    site("retired_spec" => true, "exclude" => ["b.crv"]).process
+    output = File.join(@out, "a.html")
+    File.utime(1, 1, output)
+    site("retired_spec" => true, "exclude" => ["b.crv"]).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
+
+  it "rejects a partial Liquid resolution record" do
+    write("pg.crv", "---\n---\n{% include header.html %}")
+    write("_includes/header.html", "hello")
+    site.process
+    current = site
+    output = File.join(@out, "pg.html")
+    entry = current.regenerator.metadata.fetch(current.in_source_dir("pg.crv"))
+    entry.fetch("carve_outputs").fetch(output)["resolutions"]["header.html"] = "partial"
+    File.write(output, "stale")
+    current.process
+    expect(File.read(output)).to include("hello")
+  end
+
+  it "checks dependent layouts after earlier hooks restore their aliases" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.sort_by!(&:name) if current.config["restored_alias_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["restored_alias_spec"]
+
+      current = page.site
+      current.layouts["base"] = current.layouts["default"] if page.name == "a.md"
+      current.regenerator.add_dependency(current.in_source_dir("c.crv"), current.in_source_dir("b.crv")) if page.name == "c.crv"
+    end
+    write("a.md", "---\n---\nmaker")
+    write("b.crv", "---\nlayout: base\n---\nhello")
+    write("c.crv", "---\n---\nconsumer")
+    write("_layouts/default.html", "{{ content }}")
+    site("restored_alias_spec" => true).process
+    output = File.join(@out, "c.html")
+    File.utime(1, 1, output)
+    site("restored_alias_spec" => true).process
+    expect(File.mtime(output)).to eq(Time.at(1))
+  end
 end

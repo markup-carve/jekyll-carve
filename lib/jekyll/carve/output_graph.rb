@@ -11,6 +11,12 @@ module Jekyll
         @destination = IncludeEdges.resolve(site.dest)
         @consumers = {}
         @stale = Set.new
+        @propagated = Set.new
+        @producers = Set.new
+        @previous = Set.new
+        site.regenerator.metadata.each_value do |entry|
+          @previous.merge(entry[IncludeEdges::OUTPUTS].keys) if entry[IncludeEdges::OUTPUTS]
+        end
         @selection = LayoutSelection.new(site, site.layouts)
         @changed = Set.new
         @covered = Set.new
@@ -26,7 +32,7 @@ module Jekyll
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
-        check_competing_writers unless @owners.empty?
+        check_competing_writers unless @owners.empty? && @previous.empty?
         @tracked.each do |key, pairs|
           pairs.each do |snapshot, _|
             snapshot.fetch("upstream", {}).each do |source, prior|
@@ -38,6 +44,10 @@ module Jekyll
           end
         end
         propagate(@changed.to_a)
+      end
+
+      def producer?(key)
+        @producers.include?(key)
       end
 
       def paths(key)
@@ -106,9 +116,9 @@ module Jekyll
           @document_paths[document] = path
           (@writers[path] ||= {}.compare_by_identity)[document] = false
           owner = @owners[path]
-          next unless owner
+          next unless owner || @previous.include?(path)
 
-          @stale.add(owner)
+          @stale.add(owner) if owner
           @site.regenerator.carve_pending[document] = true
         end
       end
@@ -126,6 +136,7 @@ module Jekyll
         outputs = @site.regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
         return unless outputs || @converters.any? { |converter| converter.matches(document.extname) }
 
+        outputs&.each_value { |record| @producers.merge(record["producers"]) if OutputSnapshot.valid?(record) }
         # Do not memoize another document's destination before its hooks.
         copy = probe(document)
         @paths[key] ||= []
@@ -155,11 +166,12 @@ module Jekyll
       end
 
       def track(key, document, snapshot)
+        @producers.merge(snapshot["producers"])
         (@tracked[key] ||= []) << [snapshot, document]
         register(key, snapshot["includes"])
         register(key, snapshot["layout_files"])
         register(key, snapshot.fetch("indirect", {}))
-        @changed.add(key) if snapshot["registered"] != @site.carve_registrations(key) || selection_changed?(snapshot, document)
+        @changed.add(key) if snapshot["registered"] != @site.carve_registrations(key)
       end
 
       def register(key, observations)
@@ -188,8 +200,11 @@ module Jekyll
       def propagate(pending)
         until pending.empty?
           key = pending.pop
+          next unless @propagated.add?(key)
+
           @consumers[key]&.each do |consumer|
-            pending << consumer if @stale.add?(consumer)
+            @stale.add(consumer)
+            pending << consumer
           end
         end
       end

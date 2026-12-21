@@ -151,9 +151,10 @@ module Jekyll
           key = pending.pop
           next unless seen.add?(key)
 
-          next if @writable.include?(key) || @regenerator.site.carve_graph.covered?(key)
+          next if @writable.include?(key)
 
-          targets(key).each do |path|
+          edges = @regenerator.site.carve_graph.covered?(key) ? @edges.fetch(key, {}).keys : targets(key)
+          edges.each do |path|
             next if path == root || states.key?(path)
 
             states[path] = observed(key, path)
@@ -196,7 +197,27 @@ module Jekyll
       def self.valid?(record)
         record.is_a?(Hash) && record["destination"].is_a?(String) &&
           record.key?("source") && record.key?("safe") &&
-          MAPS.all? { |field| record[field].is_a?(Hash) }
+          MAPS.all? { |field| record[field].is_a?(Hash) } &&
+          paths?(record["producers"]) && resolutions?(record["resolutions"]) &&
+          readers?(record["later_readers"]) &&
+          %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
+      end
+
+      def self.paths?(values)
+        values.is_a?(Array) && values.all? { |path| path.is_a?(String) && !path.include?("\0") }
+      end
+
+      def self.resolutions?(records)
+        records.all? do |name, pair|
+          pair.is_a?(Array) && pair.size == 2 && paths?([name, pair.first]) && paths?(pair.last)
+        end
+      end
+
+      def self.readers?(records)
+        records.all? do |name, pair|
+          name.is_a?(String) && IncludeEdges.layout_key?(name) && pair.is_a?(Array) &&
+            pair.size == 2 && pair.last.is_a?(Array) && [pair.first].flatten.all? { |rules| rules.is_a?(Hash) }
+        end
       end
     end
 
@@ -211,6 +232,8 @@ module Jekyll
         @requested = requested
         @reader = site.carve_reader_filter
         @safe = site.safe
+        @collections_dir = site.config["collections_dir"].to_s
+        @producers = []
         @raw = site.carve_raw_request
         @rules = {}
         @files = {}
@@ -224,7 +247,7 @@ module Jekyll
       end
 
       def liquid_data(site)
-        site.carve_layout_consumer(@raw) if @data_choice
+        @producers |= site.carve_layout_producers(@raw) if @data_choice
         @initial.merge!(@data_choice) if @data_choice
       end
 
@@ -240,6 +263,7 @@ module Jekyll
       end
 
       def self.resolution_changed?(site, snapshot)
+        return true if snapshot["collections_dir"] != site.config["collections_dir"].to_s
         return true if !snapshot["resolutions"].empty? && snapshot["safe"] != site.safe
         return true if snapshot.fetch("later_readers", {}).any? do |name, (rules, prior)|
           reader_files(site, name, rules) != prior
@@ -297,6 +321,7 @@ module Jekyll
         end
         paths = direct.keys | indirect.keys | @files.keys
         {
+          "producers" => @producers, "collections_dir" => @collections_dir,
           "safe" => @safe, "later_readers" => @later_readers,
           "filter" => @rules.empty? ? nil : @reader,
           "registrations" => paths.to_h { |path| [path, @external.initial(path)] },
@@ -335,7 +360,7 @@ module Jekyll
           @incomplete = true
           return
         end
-        site.carve_layout_consumer(@name)
+        @producers |= site.carve_layout_producers(@name)
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
         rules = @rules[@name]

@@ -12,7 +12,6 @@ module Jekyll
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_producers = {}
         @carve_mutations = []
-        @carve_marked = 0
         @carve_skipped = {}.compare_by_identity
         @carve_replay = []
         @carve_files = {}
@@ -22,7 +21,7 @@ module Jekyll
         @carve_written = {}.compare_by_identity
         @carve_unwritten = {}
         @carve_reports = {}.compare_by_identity
-        super
+        super.tap { carve_graph }
       end
 
       def carve_layout_inputs(names)
@@ -164,7 +163,7 @@ module Jekyll
         @carve_external.before_documents
         carve_graph
         source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
-        regenerator.carve_pending[document] = true if regenerator.metadata.dig(source_key, "carve_supplies_layouts")
+        regenerator.carve_pending[document] = true if carve_graph.producer?(source_key)
         @carve_candidate = document
         converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
         @carve_other_document = !converter
@@ -187,11 +186,11 @@ module Jekyll
         yield
       ensure
         before_layouts = @carve_before
-        if before_layouts && document.output && (entry = regenerator.metadata[source_key])
+        if before_layouts && document.output
           # A later page may rely on a layout alias installed by this hook.
           after_layouts = carve_layout_signature
           unless before_layouts.eql?(after_layouts)
-            @carve_mutations << entry
+            @carve_mutations << String.new(source_key)
             (before_layouts.keys | layouts.keys).each do |name|
               @carve_producers[name] = @carve_mutations.size unless before_layouts[name].eql?(after_layouts[name])
             end
@@ -221,15 +220,9 @@ module Jekyll
         end
       end
 
-      def carve_layout_consumer(name)
+      def carve_layout_producers(name)
         # A hook may construct its alias from an earlier hook's alias.
-        count = @carve_producers[name]
-        return unless count
-
-        while @carve_marked < count
-          @carve_mutations[@carve_marked]["carve_supplies_layouts"] = true
-          @carve_marked += 1
-        end
+        @carve_mutations.first(@carve_producers.fetch(name, 0))
       end
 
       def carve_retry?
