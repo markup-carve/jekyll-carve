@@ -12,6 +12,7 @@ module Jekyll
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_producers = {}
         @carve_original = @carve_selection = nil
+        @carve_signature = nil
         @carve_fingerprints = {}.compare_by_identity
         @carve_skipped = {}.compare_by_identity
         @carve_replay = []
@@ -84,7 +85,8 @@ module Jekyll
       def carve_before_hooks(document)
         if @carve_candidate.equal?(document)
           @carve_original.before_hooks
-          @carve_before ||= carve_layout_signature
+          @carve_before = @carve_signature ||= carve_layout_signature
+          layouts.extend(ReaderMap) if layouts.instance_of?(Hash) && !layouts.frozen? && !layouts.is_a?(ReaderMap)
           @carve_observed_map = layouts
           @carve_reads = Set.new
           @carve_writes = Set.new
@@ -209,11 +211,12 @@ module Jekyll
           @carve_observed_map.carve_reads = nil
           @carve_observed_map.carve_writes = nil
         end
+        @carve_reports[document]&.hook_inputs(self) if before_layouts && document.output && @carve_key
+        mutated = carve_record_mutations(source_key) if before_layouts && document.output
         @carve_observed_map = nil
-        after_layouts = carve_record_mutations(source_key) if before_layouts && document.output
         if document.output && @carve_graph
           @carve_graph.rendered(@carve_key, document)
-          unless before_layouts.eql?(after_layouts)
+          if mutated
             @carve_selection = nil
             @carve_graph.after_render
           end
@@ -232,10 +235,20 @@ module Jekyll
       end
 
       def carve_record_mutations(source)
-        after = carve_layout_signature
-        if @carve_before.eql?(after)
+        names = @carve_reads | @carve_writes
+        unless @carve_observed_map.equal?(layouts) && layouts.is_a?(ReaderMap) && !layouts.frozen?
+          names.merge(@carve_before.keys).merge(layouts.keys)
+        end
+        changed = names.reject do |name|
+          identity = carve_layout_identity(layouts[name]) if layouts.key?(name)
+          next true if @carve_before[name].eql?(identity)
+
+          identity ? @carve_signature[name] = identity : @carve_signature.delete(name)
+          false
+        end
+        if changed.empty?
           regenerator.metadata[source]&.delete("carve_layout_names")
-          return after
+          return false
         end
 
         # Store only direct inputs of this producer, including alias chains.
@@ -243,10 +256,9 @@ module Jekyll
         entry = regenerator.metadata[source]
         inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
         entry["carve_layout_inputs"] = inputs if entry
-        changed = (@carve_before.keys | after.keys).reject { |name| @carve_before[name].eql?(after[name]) }
         changed.each { |name| @carve_producers[name] = String.new(source) }
         entry["carve_layout_names"] = changed.filter_map { |name| LayoutSelection.key(name) } if entry
-        after
+        true
       end
 
       def carve_fingerprint(layout)
@@ -276,7 +288,7 @@ module Jekyll
       end
 
       def carve_hook_inputs
-        keys = (@carve_reads - @carve_writes).filter_map { |name| LayoutSelection.key(name) }
+        keys = (@carve_reads - @carve_writes).to_a.filter_map { |name| LayoutSelection.key(name) }
         carve_layout_inputs(keys)
       end
 

@@ -521,4 +521,86 @@ RSpec.describe "Late incremental render decisions" do
     current.process
     expect(current.pages.first.output).to include("hello")
   end
+
+  it "replays an earlier skipped consumer after a late permalink move" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      next unless doc.site.config["late_consumer_spec"]
+
+      if doc.basename == "a.crv"
+        doc.site.regenerator.add_dependency(doc.path, doc.site.in_source_dir("_notes/z.crv"))
+        doc.content = doc.site.config["late_consumer_spec"]
+      elsif doc.site.config["late_consumer_spec"] == "moved"
+        doc.data["permalink"] = "/moved/"
+      end
+    end
+    write("_notes/a.crv", "---\n---\ntext")
+    write("_notes/z.crv", "---\nregenerate: true\n---\ntext")
+    %w[original moved].each do |target|
+      site("late_consumer_spec" => target).process
+      expect(File.read(File.join(@out, "notes/a.html"))).to include(target)
+    end
+  end
+
+  it "discovers a supplier when a layout gains a new parent" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["parent_supplier_spec"] && page.name == "a.md"
+
+      page.site.layouts["base"] = page.site.layouts["plain"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("_layouts/child.html", "{{ content }}")
+    write("pg.crv", "---\nlayout: child\n---\nhello")
+    site("parent_supplier_spec" => true).process
+    write("_layouts/child.html", "---\nlayout: base\n---\n{{ content }}")
+    site("parent_supplier_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "refreshes a kept output when its upstream advanced while it was excluded" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["absent_spec"] && page.name == "a.crv"
+
+      current = page.site
+      current.regenerator.add_dependency(current.in_source_dir("a.crv"), current.in_source_dir("b.crv"))
+      page.content = File.read(current.in_source_dir("_includes/frag.crv"))
+    end
+    write("a.crv", "---\n---\nhello")
+    write("b.crv", "---\nrender_with_liquid: false\n---\n{{ _includes/frag.crv }}")
+    write("_includes/frag.crv", "old")
+    site("absent_spec" => true).process
+    write("_includes/frag.crv", "new")
+    site("absent_spec" => true, "exclude" => ["a.crv"], "keep_files" => ["a.html"]).process
+    site("absent_spec" => true).process
+    expect(File.read(File.join(@out, "a.html"))).to include("new")
+  end
+
+  it "observes lookups on a replacement hash when placement is disabled" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.layouts = current.layouts.transform_values(&:itself) if current.config["disabled_lookup_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["disabled_lookup_spec"]
+
+      page.data["layout"] = page.site.layouts.key?("preferred") ? "preferred" : "none"
+    end
+    write("pg.crv", "---\n---\nhello")
+    site("disabled_lookup_spec" => true).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    site("disabled_lookup_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "checks upstream coverage and scans the original layout map once" do
+    10.times do |index|
+      write("_layouts/base#{index}.html", "{{ content }}")
+      write("page#{index}.crv", "---\nlayout: base0\n---\nhello")
+    end
+    current = site
+    expect(current).to receive(:carve_layout_signature).once.and_call_original
+    current.process
+    entry = current.regenerator.metadata.fetch(current.in_source_dir("page0.crv"))
+    record = entry.fetch("carve_outputs").values.first
+    expect(Jekyll::Carve::OutputSnapshot.valid?(record.merge("upstream" => { 23 => nil }))).to be(false)
+  end
 end

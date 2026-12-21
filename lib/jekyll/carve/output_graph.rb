@@ -42,6 +42,16 @@ module Jekyll
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
+        # A retained file must not accept an old observation when its
+        # source returns after upstream outputs advanced without it.
+        site.regenerator.metadata.each do |source, entry|
+          next if @paths.key?(source)
+
+          entry[IncludeEdges::OUTPUTS]&.delete_if do |_, record|
+            record.is_a?(Hash) && record["destination"] == @destination
+          end
+          entry["carve_unwritten"]&.delete(@destination)
+        end
         check_competing_writers unless @owners.empty? && @previous.empty?
         @tracked.each do |key, pairs|
           pairs.each do |snapshot, _|
@@ -174,6 +184,7 @@ module Jekyll
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
         requested = document.data["layout"]
+        discover_parents(requested, snapshot) unless @suppliers.empty?
         if !OutputSnapshot.valid?(snapshot) || snapshot["requested"] != requested&.to_s
           @producers.merge(@suppliers.fetch(requested.to_s, []))
           @producers.merge(@suppliers.fetch(requested, []))
@@ -186,6 +197,22 @@ module Jekyll
 
         @covered.add(key)
         track(key, document, snapshot)
+      end
+
+      def discover_parents(requested, snapshot)
+        name = requested&.to_s
+        seen = Set.new
+        while name && seen.add?(name)
+          layout = @site.layouts[name]
+          break unless layout.respond_to?(:data)
+
+          parent = layout.data["layout"]
+          previous = snapshot["layouts"][name] || snapshot["renderer"][name] if OutputSnapshot.valid?(snapshot)
+          if parent && (!previous || !previous["parent"].eql?(parent))
+            @producers.merge(@suppliers.fetch(parent, []))
+          end
+          name = parent
+        end
       end
 
       def track(key, document, snapshot)
@@ -227,6 +254,7 @@ module Jekyll
 
           @consumers[key]&.each do |consumer|
             @stale.add(consumer)
+            @tracked[consumer]&.each { |_, document| @site.carve_require_writer(document) }
             pending << consumer
           end
         end

@@ -9,6 +9,11 @@ module Jekyll
     module ReaderMap
       attr_accessor :carve_reads, :carve_writes
 
+      def delete(name, &block)
+        @carve_writes&.add(name)
+        super
+      end
+
       def []=(name, value)
         @carve_writes&.add(name)
         super
@@ -33,10 +38,12 @@ module Jekyll
       end
 
       def replace(other)
+        @carve_writes&.merge(keys | other.keys)
         super.tap { @carve_layout_filter = other.instance_variable_get(:@carve_layout_filter) }
       end
 
       def merge!(*maps, &block)
+        maps.each { |map| @carve_writes&.merge(map.keys) }
         filters = [@carve_layout_filter] + maps.filter_map { |map| map.instance_variable_get(:@carve_layout_filter) }
         super.tap { @carve_layout_filter = filters.flatten.uniq }
       end
@@ -231,9 +238,17 @@ module Jekyll
           record.key?("source") && record.key?("safe") &&
           MAPS.all? { |field| record[field].is_a?(Hash) } &&
           selections?(record["renderer"]) && selections?(record["layouts"]) &&
-          paths?(record["producers"]) && resolutions?(record["resolutions"]) &&
+          coverage?(record) && paths?(record["producers"]) && resolutions?(record["resolutions"]) &&
           readers?(record["later_readers"]) &&
           %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
+      end
+
+      def self.coverage?(record)
+        upstream = record["upstream"]
+        inputs = record["includes"].keys | record["indirect"].keys | record["layout_files"].keys
+        upstream.size == inputs.size && inputs.all? do |path|
+          upstream.key?(path) && (upstream[path].nil? || paths?(upstream[path]))
+        end
       end
 
       def self.selections?(choices)
@@ -397,13 +412,17 @@ module Jekyll
         end
       end
 
-      def request(site, map, name, first: false)
+      def hook_inputs(site)
         site.carve_hook_inputs.each do |key, choice|
+          next if key == "none" && @requested == "none"
           next if site.carve_local_layout?(key)
 
           @inputs[key] = choice
           @producers |= site.carve_layout_producers(key)
         end
+      end
+
+      def request(site, map, name, first: false)
         return if name.nil?
 
         @name = LayoutSelection.key(first ? name.to_s : name)
