@@ -16,6 +16,7 @@ module Jekyll
         @covered = Set.new
         @paths = {}
         @owners = {}
+        @other_writers = {}
         @document_paths = {}.compare_by_identity
         @converters = site.converters.grep(Jekyll::Carve::Converter)
         @tracked = {}
@@ -53,6 +54,9 @@ module Jekyll
         @paths[key].delete(old)
         @paths[key] << current
         @document_paths[document] = current
+        @stale.add(@owners[current]) if @owners[current]
+        @owners[current] = key
+        @other_writers[current]&.each { |writer| @site.regenerator.carve_pending[writer] = true }
         changed(key)
       end
 
@@ -93,10 +97,9 @@ module Jekyll
         @site.each_site_file do |document|
           next if @document_paths.key?(document)
 
-          copy = document.clone(freeze: false)
-          copy.instance_variable_set(:@renderer, nil)
-          copy.instance_variable_set(:@destination, nil)
-          owner = @owners[IncludeEdges.output_path(copy, @site.dest)]
+          path = IncludeEdges.output_path(probe(document), @site.dest)
+          (@other_writers[path] ||= []) << document
+          owner = @owners[path]
           next unless owner
 
           @stale.add(owner)
@@ -104,18 +107,25 @@ module Jekyll
         end
       end
 
+      def probe(document)
+        copy = document.clone(freeze: false)
+        if [Page, Document].include?(document.class)
+          copy.instance_variable_set(:@renderer, nil)
+          copy.instance_variable_set(:@destination, nil)
+        end
+        copy
+      end
+
       def collect(key, document)
         outputs = @site.regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
         return unless outputs || @converters.any? { |converter| converter.matches(document.extname) }
 
         # Do not memoize another document's destination before its hooks.
-        copy = document.clone(freeze: false)
-        copy.instance_variable_set(:@renderer, nil)
-        copy.instance_variable_set(:@destination, nil)
+        copy = probe(document)
         @paths[key] ||= []
         if copy.is_a?(Document) && !copy.write?
           hidden = @site.regenerator.metadata.dig(key, "carve_unwritten", @destination)
-          track(key, document, hidden) if hidden
+          hidden ? track(key, document, hidden) : @changed.add(key)
           return
         end
 

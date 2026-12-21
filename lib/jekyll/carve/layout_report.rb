@@ -13,6 +13,16 @@ module Jekyll
         super.tap { @carve_layout_filter = other.instance_variable_get(:@carve_layout_filter) }
       end
 
+      def merge!(*maps, &block)
+        filters = [@carve_layout_filter] + maps.filter_map { |map| map.instance_variable_get(:@carve_layout_filter) }
+        super.tap { @carve_layout_filter = filters.flatten.uniq }
+      end
+      alias update merge!
+
+      def merge(*maps, &block)
+        dup.merge!(*maps, &block)
+      end
+
       def select(&block)
         return super unless block
 
@@ -253,7 +263,7 @@ module Jekyll
 
         destination = IncludeEdges.resolve(site.dest)
         hidden = (@entry["carve_unwritten"] ||= {})
-        hidden[destination] = snapshot(destination)
+        hidden[destination] = @incomplete ? nil : snapshot(destination)
       end
 
       def snapshot(destination)
@@ -279,6 +289,7 @@ module Jekyll
           @incomplete = true
           return
         end
+        site.carve_layout_consumer(@name)
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
         if first

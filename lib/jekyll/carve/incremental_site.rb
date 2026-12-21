@@ -10,6 +10,7 @@ module Jekyll
         return super unless incremental?
 
         @carve_external ||= BuildDependencies.new(regenerator)
+        @carve_producers = {}
         @carve_files = {}
         @carve_layout_states = {}
         @carve_graph = nil
@@ -142,6 +143,9 @@ module Jekyll
         unless regenerator.disabled?
           @carve_external.before_documents
           carve_graph
+          source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
+          regenerator.carve_pending[document] = true if regenerator.metadata.dig(source_key, "carve_supplies_layouts")
+          before_layouts = layouts.dup
           converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
           @carve_other_document = !converter
           return super unless converter
@@ -164,12 +168,25 @@ module Jekyll
         end
         super
       ensure
+        if before_layouts && document.output && (entry = regenerator.metadata[source_key])
+          # A later page may rely on a layout alias installed by this hook.
+          unless before_layouts == layouts
+            (before_layouts.keys | layouts.keys).each do |name|
+              @carve_producers[name] = entry unless before_layouts[name].equal?(layouts[name])
+            end
+          end
+        end
         if document.output && @carve_graph
           @carve_graph.rendered(@carve_key, document) if @carve_key
           @carve_graph.after_render
         end
         @carve_other_document = @carve_keys = nil
         @carve_document = @carve_initial = @carve_requested = @carve_key = nil
+      end
+
+      def carve_layout_consumer(name)
+        producer = @carve_producers[name]
+        producer["carve_supplies_layouts"] = true if producer
       end
 
       def carve_retry?

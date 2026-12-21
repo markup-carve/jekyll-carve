@@ -757,4 +757,18 @@ RSpec.describe "Incremental output freshness" do
       expect(File.read(File.join(dest, "pg.html"))).to include("new")
     end
   end
+
+  it "keeps missing names eligible through a less restrictive merged reader" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      next unless doc.site.config["merged_reader_spec"]
+
+      doc.site.exclude = doc.site.exclude - ["default.crv"]
+      doc.site.layouts.merge!(Jekyll::LayoutReader.new(doc.site).read)
+    end
+    opts = { "merged_reader_spec" => true, "exclude" => ["default.crv"] }
+    drop_include(**opts)
+    write("_layouts/default.crv", "<main>{{ content }}</main>")
+    site(**opts).process
+    expect(File.read(File.join(@out, "notes/pg.html"))).to include("<main>")
+  end
 end

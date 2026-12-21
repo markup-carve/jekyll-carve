@@ -408,7 +408,17 @@ module Jekyll
       # The settings a page's layout entries were filtered with, kept per
       # output like its layout directories; nil (not read) keeps watches.
       def layout_filter(site)
-        { "source" => site.source.dup, "exclude" => Array(site.exclude).map(&:dup), "include" => Array(site.include).map(&:dup) }
+        { "source" => String.new(site.source), "exclude" => patterns(site.exclude), "include" => patterns(site.include) }
+      end
+
+      def patterns(values)
+        Array(values).map do |value|
+          case value
+          when String then String.new(value)
+          when Regexp then Regexp.new(value)
+          else LayoutSelection.key(value)
+          end
+        end
       end
 
       # Whether `LayoutReader` can read `relative` (to a layouts directory)
@@ -420,6 +430,7 @@ module Jekyll
       # notice. No rules recorded, or an error, counts as read.
       def layout_entry?(rules, relative)
         return true if rules.nil?
+        return rules.any? { |part| layout_entry?(part, relative) } if rules.is_a?(Array)
         return false if relative.split("/").any? { |part| part.start_with?(".") } || relative.end_with?(".")
         return true if directory_rule?(rules, relative)
 

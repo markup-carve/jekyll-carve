@@ -533,4 +533,83 @@ RSpec.describe "Incremental dependencies across renders" do
     write("_custom/data", "data")
     2.times { site("anonymous_path_spec" => true).process }
   end
+
+  it "replays an earlier page hook that supplies a later layout" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.sort_by!(&:name) if current.config["producer_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["producer_spec"] && page.name == "a.md"
+
+      page.site.layouts["base"] = page.site.layouts["default"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("b.crv", "---\nlayout: base\n---\nconsumer")
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    2.times { site("producer_spec" => true).process }
+    expect(File.read(File.join(@out, "b.html"))).to include("<main>")
+  end
+
+  it "preserves plugin-owned static destinations" do
+    custom = Class.new(Jekyll::StaticFile) do
+      def destination(dest)
+        File.join(dest, @destination)
+      end
+    end
+    Jekyll::Hooks.register :site, :post_read do |current|
+      next unless current.config["custom_destination_spec"]
+
+      file = custom.new(current, current.source, "", "plain.txt")
+      file.instance_variable_set(:@destination, "custom.txt")
+      current.static_files << file
+    end
+    write("plain.txt", "plain")
+    write("pg.crv", "---\n---\nhello")
+    site("custom_destination_spec" => true).process
+    expect(File.read(File.join(@out, "custom.txt"))).to eq("plain")
+  end
+
+  it "keeps the later writer after a forced hook moves another document" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      next unless doc.site.config["late_collision_spec"] && doc.basename == "a.crv"
+
+      doc.data["permalink"] = "/hooked/"
+    end
+    write("_notes/a.crv", "---\nregenerate: true\n---\nfirst")
+    write("_notes/z.crv", "---\npermalink: /hooked/\n---\nlast")
+    3.times do
+      site("late_collision_spec" => true).process
+      expect(File.read(File.join(@out, "hooked/index.html"))).to include("last")
+    end
+  end
+
+  it "persists plain reader patterns supplied after reading" do
+    Jekyll::Hooks.register :site, :post_read do |current|
+      current.exclude << Class.new(String).new("other.html") if current.config["filter_type_spec"]
+    end
+    write("pg.crv", "---\nlayout: default\n---\nhello")
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    2.times { site("filter_type_spec" => true).process }
+  end
+
+  it "invalidates consumers of incomplete hidden layout reports" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["hidden_parent_spec"]
+
+      current.layouts["inner"].data["layout"] = [current.config["hidden_parent_spec"]]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["hidden_parent_spec"]
+
+      page.site.regenerator.add_dependency(page.site.in_source_dir("pg.crv"), page.site.in_source_dir("_notes/n.crv"))
+      page.content = page.site.layouts["inner"].data["layout"].first
+    end
+    write("pg.crv", "---\n---\nhello")
+    write("_notes/n.crv", "---\nlayout: inner\n---\nhello")
+    write("_layouts/inner.html", "{{ content }}")
+    %w[one two].each do |parent|
+      site("hidden_parent_spec" => parent, "collections" => { "notes" => { "output" => false } }).process
+      expect(File.read(File.join(@out, "pg.html"))).to include(parent)
+    end
+  end
 end
