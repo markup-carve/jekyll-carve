@@ -11,7 +11,8 @@ module Jekyll
 
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_producers = {}
-        @carve_original = nil
+        @carve_original = @carve_selection = nil
+        @carve_fingerprints = {}.compare_by_identity
         @carve_skipped = {}.compare_by_identity
         @carve_replay = []
         @carve_files = {}
@@ -82,6 +83,7 @@ module Jekyll
 
       def carve_before_hooks(document)
         if @carve_candidate.equal?(document)
+          @carve_original.before_hooks
           @carve_before ||= carve_layout_signature
           @carve_observed_map = layouts
           @carve_reads = Set.new
@@ -177,7 +179,7 @@ module Jekyll
         carve_graph
         unless @carve_original
           @carve_original_rules = layouts.instance_variable_get(:@carve_layout_filter)
-          @carve_original = LayoutSelection.new(self, layouts.dup)
+          @carve_original = @carve_selection = LayoutSelection.new(self, layouts)
         end
         source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
         regenerator.carve_pending[document] = true if carve_graph.producer?(source_key)
@@ -197,7 +199,7 @@ module Jekyll
         @carve_requested = String.new(requested.to_s) unless requested.nil?
         @carve_raw = LayoutSelection.key(requested)
         initial = document.respond_to?(:renderer) ? document.renderer.layouts : layouts
-        @carve_effective = LayoutSelection.new(self, layouts)
+        @carve_effective = @carve_selection ||= LayoutSelection.new(self, layouts)
         @carve_initial = initial.equal?(layouts) ? @carve_effective : LayoutSelection.new(self, initial)
         regenerator.check_carve_output(document, @carve_key)
         yield
@@ -211,7 +213,10 @@ module Jekyll
         after_layouts = carve_record_mutations(source_key) if before_layouts && document.output
         if document.output && @carve_graph
           @carve_graph.rendered(@carve_key, document)
-          @carve_graph.after_render unless before_layouts.eql?(after_layouts)
+          unless before_layouts.eql?(after_layouts)
+            @carve_selection = nil
+            @carve_graph.after_render
+          end
         end
         @carve_skipped[document] = payload if @carve_candidate && !before_layouts
         @carve_candidate = @carve_before = nil
@@ -228,17 +233,30 @@ module Jekyll
 
       def carve_record_mutations(source)
         after = carve_layout_signature
-        return after if @carve_before.eql?(after)
+        if @carve_before.eql?(after)
+          regenerator.metadata[source]&.delete("carve_layout_names")
+          return after
+        end
 
         # Store only direct inputs of this producer, including alias chains.
         regenerator.add(source) if !regenerator.metadata.key?(source) && File.file?(source)
         entry = regenerator.metadata[source]
         inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
         entry["carve_layout_inputs"] = inputs if entry
-        (@carve_before.keys | after.keys).each do |name|
-          @carve_producers[name] = String.new(source) unless @carve_before[name].eql?(after[name])
-        end
+        changed = (@carve_before.keys | after.keys).reject { |name| @carve_before[name].eql?(after[name]) }
+        changed.each { |name| @carve_producers[name] = String.new(source) }
+        entry["carve_layout_names"] = changed.filter_map { |name| LayoutSelection.key(name) } if entry
         after
+      end
+
+      def carve_fingerprint(layout)
+        identity = carve_layout_identity(layout)
+        cached = @carve_fingerprints[layout]
+        return cached.last if cached && cached.first.eql?(identity)
+
+        state = LayoutSelection.state(layout)
+        @carve_fingerprints[layout] = [identity, state]
+        state
       end
 
       def carve_layout_signature

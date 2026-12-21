@@ -448,4 +448,77 @@ RSpec.describe "Late incremental render decisions" do
     current.regenerator.metadata.fetch(current.in_source_dir("_notes/pg.crv"))["carve_unwritten"] = []
     expect { current.process }.not_to raise_error
   end
+
+  it "rechecks missing hook lookups when only the requested layout changes" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["preferred_name_spec"]
+
+      page.data["layout"] = page.site.layouts.key?("preferred") ? "preferred" : "fallback"
+    end
+    write("pg.crv", "---\n---\nhello")
+    write("_layouts/fallback.html", "<aside>{{ content }}</aside>")
+    site("preferred_name_spec" => true).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    site("preferred_name_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "replays an alias producer for a newly requested layout" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["new_alias_spec"] && page.name == "a.md"
+
+      page.site.layouts["base"] = page.site.layouts["plain"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("pg.crv", "---\n---\nhello")
+    site("new_alias_spec" => true).process
+    write("pg.crv", "---\nlayout: base\n---\nhello")
+    site("new_alias_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "retries a layout whose plugin data cannot be fingerprinted" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["opaque_spec"]
+
+      current.layouts["base"].data.merge!("callback" => proc {}, "message" => current.config["opaque_spec"])
+    end
+    write("_layouts/base.html", "{{ content }}")
+    write("pg.crv", "---\nlayout: base\n---\n{{ layout.message }}")
+    %w[one two].each do |message|
+      site("opaque_spec" => message).process
+      expect(File.read(File.join(@out, "pg.html"))).to include(message)
+    end
+  end
+
+  it "freezes the pre-hook selection for an in-place page mutation" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      page.site.layouts["base"].data["notice"] = "shown" if page.site.config["local_notice_spec"]
+    end
+    write("_layouts/base.html", "{{ content }}")
+    write("pg.crv", "---\nlayout: base\n---\nhello")
+    site("local_notice_spec" => true).process
+    current = site("local_notice_spec" => true)
+    current.process
+    expect(current.pages.first.output).to be_nil
+  end
+
+  it "fingerprints unchanged layouts once per build" do
+    100.times do |index|
+      write("_layouts/base#{index}.html", "{{ content }}")
+      write("page#{index}.crv", "---\nlayout: base0\n---\nhello")
+    end
+    expect(Jekyll::Carve::LayoutSelection).to receive(:state).exactly(100).times.and_call_original
+    site.process
+  end
+
+  it "rejects a false output map" do
+    write("pg.crv", "---\n---\nhello")
+    site.process
+    current = site
+    current.regenerator.metadata.fetch(current.in_source_dir("pg.crv"))["carve_outputs"] = false
+    current.process
+    expect(current.pages.first.output).to include("hello")
+  end
 end

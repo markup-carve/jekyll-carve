@@ -14,10 +14,12 @@ module Jekyll
         @propagated = Set.new
         @producers = Set.new
         @previous = Set.new
-        site.regenerator.metadata.each_value do |entry|
+        @suppliers = {}
+        site.regenerator.metadata.each do |source, entry|
+          Array(entry["carve_layout_names"]).each { |name| (@suppliers[name] ||= []) << source }
           entry.delete("carve_unwritten") unless entry["carve_unwritten"].is_a?(Hash)
           outputs = entry[IncludeEdges::OUTPUTS]
-          next unless outputs
+          next if outputs.nil?
 
           if outputs.is_a?(Hash) && OutputSnapshot.paths?(outputs.keys)
             @previous.merge(outputs.keys)
@@ -171,6 +173,11 @@ module Jekyll
         @document_paths[document] = path
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
+        requested = document.data["layout"]
+        if !OutputSnapshot.valid?(snapshot) || snapshot["requested"] != requested&.to_s
+          @producers.merge(@suppliers.fetch(requested.to_s, []))
+          @producers.merge(@suppliers.fetch(requested, []))
+        end
         unless OutputSnapshot.valid?(snapshot) && snapshot["destination"] == @destination
           outputs&.each_value { |record| @producers.merge(record["producers"]) if OutputSnapshot.valid?(record) }
           @changed.add(key)

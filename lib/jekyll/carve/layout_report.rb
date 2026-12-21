@@ -95,7 +95,7 @@ module Jekyll
         parent = layout.data["layout"] if layout.respond_to?(:data)
         # Jekyll loads metadata before configured plugins. Store only
         # built-in types and distinguish unsupported keys from no parent.
-        { "file" => file, "state" => self.class.state(layout), "parent" => self.class.key(parent), "has_parent" => !parent.nil? }
+        { "file" => file, "state" => site.carve_fingerprint(layout), "parent" => self.class.key(parent), "has_parent" => !parent.nil? }
       end
 
       # Never deserialize plugin data or store plugin classes in metadata.
@@ -230,9 +230,14 @@ module Jekyll
         record.is_a?(Hash) && record["destination"].is_a?(String) &&
           record.key?("source") && record.key?("safe") &&
           MAPS.all? { |field| record[field].is_a?(Hash) } &&
+          selections?(record["renderer"]) && selections?(record["layouts"]) &&
           paths?(record["producers"]) && resolutions?(record["resolutions"]) &&
           readers?(record["later_readers"]) &&
           %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
+      end
+
+      def self.selections?(choices)
+        choices.values.all? { |value| value.nil? || (value.is_a?(Hash) && value["state"].is_a?(String)) }
       end
 
       def self.paths?(values)
@@ -393,6 +398,12 @@ module Jekyll
       end
 
       def request(site, map, name, first: false)
+        site.carve_hook_inputs.each do |key, choice|
+          next if site.carve_local_layout?(key)
+
+          @inputs[key] = choice
+          @producers |= site.carve_layout_producers(key)
+        end
         return if name.nil?
 
         @name = LayoutSelection.key(first ? name.to_s : name)
@@ -407,12 +418,6 @@ module Jekyll
         rules = @rules[@name]
         if rules && rules != @original_rules && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
           @later_readers[@name] = [rules, self.class.reader_files(site, @name, rules)]
-        end
-        if local
-          site.carve_hook_inputs.each do |key, choice|
-            @inputs[key] = choice
-            @producers |= site.carve_layout_producers(key)
-          end
         end
         if local && first
           @initial.merge!(site.carve_original_inputs([@name]))
