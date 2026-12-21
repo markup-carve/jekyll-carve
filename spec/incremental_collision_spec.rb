@@ -292,4 +292,92 @@ RSpec.describe "Late incremental render decisions" do
     site("restored_alias_spec" => true).process
     expect(File.mtime(output)).to eq(Time.at(1))
   end
+
+  it "keeps local alias overrides independent of earlier pages" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["local_alias_spec"]
+
+      page.site.layouts["base"] = page.site.layouts[page.data["pick"]]
+    end
+    100.times do |index|
+      write("#{index}.crv", "---\nlayout: base\npick: opt#{index % 2}\n---\nhello")
+    end
+    2.times { |index| write("_layouts/opt#{index}.html", "<hr>{{ content }}") }
+    site("local_alias_spec" => true).process
+    current = site("local_alias_spec" => true)
+    current.process
+    count = current.regenerator.metadata.values.sum do |entry|
+      entry.fetch("carve_outputs", {}).values.sum { |snapshot| snapshot["producers"].size }
+    end
+    expect(count).to eq(0)
+    expect(current.pages.count(&:output)).to eq(0)
+  end
+
+  it "isolates URL placeholders already accessed on a collection document" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.collections["notes"].docs.first.url_placeholders if current.config["placeholder_spec"]
+    end
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      doc.data["permalink"] = "/hooked.xml" if doc.site.config["placeholder_spec"]
+    end
+    write("_notes/pg.crv", "---\nregenerate: true\n---\nhello")
+    site("placeholder_spec" => true).process
+    expect(File).to exist(File.join(@out, "hooked.xml"))
+  end
+
+  it "distinguishes original reader filters from post-read settings" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :site, :post_read do |current|
+      current.exclude = current.exclude - ["*.html"] if current.config["post_filter_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      page.renderer.layouts = Jekyll::LayoutReader.new(page.site).read if page.site.config["post_filter_spec"]
+    end
+    write("pg.crv", "---\nlayout: default\n---\nhello")
+    site("post_filter_spec" => true, "exclude" => ["*.html"]).process
+    write("_layouts/default.html", "<main>{{ content }}</main>")
+    site("post_filter_spec" => true, "exclude" => ["*.html"]).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "refreshes a relative include after the page path changes" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.first.data["path"] = current.config["path_base_spec"] if current.config["path_base_spec"]
+    end
+    write("pg.crv", "---\n---\n{% include_relative part.html %}")
+    write("one/part.html", "old")
+    write("two/part.html", "new")
+    %w[one two].each { |dir| site("path_base_spec" => "#{dir}/pg.crv").process }
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  it "replays in-place data producers only while their current output needs them" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["in_place_spec"] && page.name == "a.md"
+
+      page.site.layouts["base"].data["notice"] = "shown"
+    end
+    write("a.md", "---\n---\nmaker")
+    write("_layouts/base.html", "{{ content }}")
+    2.times do |index|
+      write("z.crv", "---\nlayout: base\n---\n#{index} {{ layout.notice }}")
+      site("in_place_spec" => true).process
+      expect(File.read(File.join(@out, "z.html"))).to include("shown")
+    end
+    write("z.crv", "---\npermalink: /moved/\n---\nplain")
+    site("in_place_spec" => true).process
+    current = site("in_place_spec" => true)
+    current.process
+    expect(current.pages.find { |page| page.name == "a.md" }.output).to be_nil
+  end
+
+  it "rebuilds a malformed output map" do
+    write("pg.crv", "---\n---\nhello")
+    site.process
+    current = site
+    current.regenerator.metadata.fetch(current.in_source_dir("pg.crv"))["carve_outputs"] = []
+    current.process
+    expect(current.pages.first.output).to include("hello")
+  end
 end

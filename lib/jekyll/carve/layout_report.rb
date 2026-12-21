@@ -5,6 +5,23 @@ module Jekyll
     # Keep the filter for missing entries with the map that the reader
     # returned. Hash#replace otherwise leaves the old map's attributes intact.
     module ReaderMap
+      attr_accessor :carve_reads, :carve_writes
+
+      def []=(name, value)
+        @carve_writes&.add(name)
+        super
+      end
+
+      def [](name)
+        @carve_reads&.add(name)
+        super
+      end
+
+      def fetch(name, ...)
+        @carve_reads&.add(name)
+        super
+      end
+
       def dup
         super.extend(ReaderMap)
       end
@@ -231,6 +248,7 @@ module Jekyll
         @external = external
         @requested = requested
         @reader = site.carve_reader_filter
+        @original_rules = site.carve_original_rules
         @safe = site.safe
         @collections_dir = site.config["collections_dir"].to_s
         @producers = []
@@ -247,7 +265,7 @@ module Jekyll
       end
 
       def liquid_data(site)
-        @producers |= site.carve_layout_producers(@raw) if @data_choice
+        @producers |= site.carve_layout_producers(@raw) if @data_choice && !site.carve_local_layout?(@raw)
         @initial.merge!(@data_choice) if @data_choice
       end
 
@@ -262,7 +280,13 @@ module Jekyll
         index ? paths.take(index) : []
       end
 
-      def self.resolution_changed?(site, snapshot)
+      def self.relative_base(page)
+        path = page.data["path"]
+        [path.is_a?(String) ? String.new(path) : nil, !!page.data["collection"]]
+      end
+
+      def self.resolution_changed?(site, snapshot, page)
+        return true unless snapshot["relative_base"] == relative_base(page)
         return true if snapshot["collections_dir"] != site.config["collections_dir"].to_s
         return true if !snapshot["resolutions"].empty? && snapshot["safe"] != site.safe
         return true if snapshot.fetch("later_readers", {}).any? do |name, (rules, prior)|
@@ -286,6 +310,7 @@ module Jekyll
       end
 
       def stage(entry, output, page)
+        @relative_base = self.class.relative_base(page)
         @external.rendered(@key, @dependencies, @files, page)
         @entry = entry
         @output = output
@@ -321,7 +346,7 @@ module Jekyll
         end
         paths = direct.keys | indirect.keys | @files.keys
         {
-          "producers" => @producers, "collections_dir" => @collections_dir,
+          "relative_base" => @relative_base, "producers" => @producers, "collections_dir" => @collections_dir,
           "safe" => @safe, "later_readers" => @later_readers,
           "filter" => @rules.empty? ? nil : @reader,
           "registrations" => paths.to_h { |path| [path, @external.initial(path)] },
@@ -360,14 +385,17 @@ module Jekyll
           @incomplete = true
           return
         end
-        @producers |= site.carve_layout_producers(@name)
+        local = site.carve_local_layout?(@name)
+        @producers |= site.carve_layout_producers(@name) unless local
         @rules[@name] = map.instance_variable_get(:@carve_layout_filter) ||
                         site.instance_variable_get(:@carve_layout_filter)
         rules = @rules[@name]
-        if rules && rules != @reader && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
+        if rules && rules != @original_rules && @name.is_a?(String) && IncludeEdges.layout_key?(@name)
           @later_readers[@name] = [rules, self.class.reader_files(site, @name, rules)]
         end
-        if first
+        if local && first
+          @initial.merge!(site.carve_original_inputs([@name]))
+        elsif first
           @initial.merge!(site.carve_initial_inputs([@name]))
         else
           @inputs.merge!(site.carve_layout_inputs([@name]))

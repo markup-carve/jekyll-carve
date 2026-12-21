@@ -15,7 +15,14 @@ module Jekyll
         @producers = Set.new
         @previous = Set.new
         site.regenerator.metadata.each_value do |entry|
-          @previous.merge(entry[IncludeEdges::OUTPUTS].keys) if entry[IncludeEdges::OUTPUTS]
+          outputs = entry[IncludeEdges::OUTPUTS]
+          next unless outputs
+
+          if outputs.is_a?(Hash) && OutputSnapshot.paths?(outputs.keys)
+            @previous.merge(outputs.keys)
+          else
+            entry.delete(IncludeEdges::OUTPUTS)
+          end
         end
         @selection = LayoutSelection.new(site, site.layouts)
         @changed = Set.new
@@ -42,6 +49,13 @@ module Jekyll
               @stale.add(key)
             end
           end
+        end
+        pending = @producers.to_a
+        until pending.empty?
+          inputs = site.regenerator.metadata.dig(pending.pop, "carve_layout_inputs")
+          next unless OutputSnapshot.paths?(inputs)
+
+          inputs.each { |path| pending << path if @producers.add?(path) }
         end
         propagate(@changed.to_a)
       end
@@ -126,6 +140,7 @@ module Jekyll
       def probe(document)
         copy = document.clone(freeze: false)
         if document.is_a?(Page) || document.is_a?(Document)
+          copy.instance_variable_set(:@url_placeholders, nil) if document.is_a?(Document)
           copy.instance_variable_set(:@renderer, nil) if document.instance_variable_get(:@renderer).is_a?(Jekyll::Renderer)
           copy.instance_variable_set(:@destination, nil) if [Page, Document].include?(document.method(:destination).owner)
         end
@@ -136,7 +151,6 @@ module Jekyll
         outputs = @site.regenerator.metadata.dig(key, IncludeEdges::OUTPUTS)
         return unless outputs || @converters.any? { |converter| converter.matches(document.extname) }
 
-        outputs&.each_value { |record| @producers.merge(record["producers"]) if OutputSnapshot.valid?(record) }
         # Do not memoize another document's destination before its hooks.
         copy = probe(document)
         @paths[key] ||= []
@@ -157,6 +171,7 @@ module Jekyll
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
         unless OutputSnapshot.valid?(snapshot) && snapshot["destination"] == @destination
+          outputs&.each_value { |record| @producers.merge(record["producers"]) if OutputSnapshot.valid?(record) }
           @changed.add(key)
           return
         end
@@ -183,7 +198,7 @@ module Jekyll
       end
 
       def selection_changed?(snapshot, document)
-        return true if LayoutReport.resolution_changed?(@site, snapshot)
+        return true if LayoutReport.resolution_changed?(@site, snapshot, document)
 
         requested = document.data["layout"]
         return true unless requested&.to_s == snapshot["requested"] && LayoutSelection.key(requested).eql?(snapshot["raw"])

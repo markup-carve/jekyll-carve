@@ -620,7 +620,7 @@ module Jekyll
         snapshot = entry.dig(IncludeEdges::OUTPUTS, path)
         if !OutputSnapshot.valid?(snapshot) || !File.exist?(path) || snapshot["requested"] != document.data["layout"]&.to_s ||
            !snapshot["raw"].eql?(site.carve_raw_request) || site.carve_registrations(key) != snapshot["registered"] ||
-           output_changed?(snapshot, entry) || site.carve_graph.stale?(key)
+           output_changed?(snapshot, entry, document) || site.carve_graph.stale?(key)
           site.carve_graph.changed(key)
           carve_pending[document] = true
         end
@@ -630,9 +630,9 @@ module Jekyll
         @carve_pending ||= {}.compare_by_identity
       end
 
-      def output_changed?(snapshot, entry)
+      def output_changed?(snapshot, entry, document)
         return true unless snapshot["source"].eql?(entry["mtime"])
-        return true if LayoutReport.resolution_changed?(site, snapshot)
+        return true if LayoutReport.resolution_changed?(site, snapshot, document)
 
         # A render hook may have supplied the layout. Check those names
         # against today's reader before the hook has had a chance to run.

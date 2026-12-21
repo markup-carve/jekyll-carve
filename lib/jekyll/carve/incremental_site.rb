@@ -11,7 +11,7 @@ module Jekyll
 
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_producers = {}
-        @carve_mutations = []
+        @carve_original = nil
         @carve_skipped = {}.compare_by_identity
         @carve_replay = []
         @carve_files = {}
@@ -22,6 +22,12 @@ module Jekyll
         @carve_unwritten = {}
         @carve_reports = {}.compare_by_identity
         super.tap { carve_graph }
+      end
+
+      attr_reader :carve_original_rules
+
+      def carve_original_inputs(names)
+        @carve_original.inputs(names)
       end
 
       def carve_layout_inputs(names)
@@ -77,6 +83,13 @@ module Jekyll
       def carve_before_hooks(document)
         if @carve_candidate.equal?(document)
           @carve_before ||= carve_layout_signature
+          @carve_observed_map = layouts
+          @carve_reads = Set.new
+          @carve_writes = Set.new
+          if layouts.respond_to?(:carve_reads=) && !layouts.frozen?
+            layouts.carve_reads = @carve_reads
+            layouts.carve_writes = @carve_writes
+          end
         end
         return unless carve_rendering?(document)
 
@@ -162,6 +175,10 @@ module Jekyll
       def carve_track_render(document, payload)
         @carve_external.before_documents
         carve_graph
+        unless @carve_original
+          @carve_original_rules = layouts.instance_variable_get(:@carve_layout_filter)
+          @carve_original = LayoutSelection.new(self, layouts.dup)
+        end
         source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
         regenerator.carve_pending[document] = true if carve_graph.producer?(source_key)
         @carve_candidate = document
@@ -186,16 +203,12 @@ module Jekyll
         yield
       ensure
         before_layouts = @carve_before
-        if before_layouts && document.output
-          # A later page may rely on a layout alias installed by this hook.
-          after_layouts = carve_layout_signature
-          unless before_layouts.eql?(after_layouts)
-            @carve_mutations << String.new(source_key)
-            (before_layouts.keys | layouts.keys).each do |name|
-              @carve_producers[name] = @carve_mutations.size unless before_layouts[name].eql?(after_layouts[name])
-            end
-          end
+        if @carve_observed_map&.respond_to?(:carve_reads=) && !@carve_observed_map.frozen?
+          @carve_observed_map.carve_reads = nil
+          @carve_observed_map.carve_writes = nil
         end
+        @carve_observed_map = nil
+        after_layouts = carve_record_mutations(source_key) if before_layouts && document.output
         if document.output && @carve_graph
           @carve_graph.rendered(@carve_key, document)
           @carve_graph.after_render unless before_layouts.eql?(after_layouts)
@@ -213,16 +226,38 @@ module Jekyll
         @carve_replaying = false
       end
 
-      def carve_layout_signature
-        layouts.transform_values do |layout|
-          parent = layout.data["layout"] if layout.respond_to?(:data)
-          [layout.object_id, LayoutSelection.key(parent)]
+      def carve_record_mutations(source)
+        after = carve_layout_signature
+        return after if @carve_before.eql?(after)
+
+        # Store only direct inputs of this producer, including alias chains.
+        entry = regenerator.metadata[source]
+        inputs = @carve_reads.filter_map { |name| @carve_producers[name] }.uniq
+        entry["carve_layout_inputs"] = inputs if entry
+        (@carve_before.keys | after.keys).each do |name|
+          @carve_producers[name] = String.new(source) unless @carve_before[name].eql?(after[name])
         end
+        after
+      end
+
+      def carve_layout_signature
+        layouts.transform_values { |layout| carve_layout_identity(layout) }
+      end
+
+      def carve_layout_identity(layout)
+        data = layout.data if layout.respond_to?(:data)
+        content = layout.content if layout.respond_to?(:content)
+        [layout.object_id, data.hash, content.hash, LayoutSelection.key(data && data["layout"])]
+      end
+
+      def carve_local_layout?(name)
+        return true if @carve_writes&.include?(name)
+
+        @carve_before && !@carve_before[name].eql?(layouts.key?(name) ? carve_layout_identity(layouts.fetch(name)) : nil)
       end
 
       def carve_layout_producers(name)
-        # A hook may construct its alias from an earlier hook's alias.
-        @carve_mutations.first(@carve_producers.fetch(name, 0))
+        Array(@carve_producers[name])
       end
 
       def carve_retry?
