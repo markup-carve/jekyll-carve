@@ -207,9 +207,7 @@ module Jekyll
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
         requested = document.data["layout"]
-        if !OutputSnapshot.valid?(snapshot) || snapshot["requested"] != requested&.to_s
-          @producers.merge(@local_suppliers.fetch(requested.to_s, []))
-        end
+        discover_local_suppliers(key, document, requested, snapshot) unless @local_suppliers.empty?
         if !@suppliers.empty? && !@recheck_suppliers
           @recheck_suppliers = !OutputSnapshot.valid?(snapshot) ||
             snapshot["requested"] != requested&.to_s || snapshot["source"] != @site.carve_file_state(key)&.at(2) ||
@@ -224,6 +222,24 @@ module Jekyll
 
         @covered.add(key)
         track(key, document, snapshot)
+      end
+
+      def discover_local_suppliers(key, document, requested, snapshot)
+        initial = document.respond_to?(:renderer) ? document.renderer.layouts : @site.layouts
+        name = requested&.to_s
+        seen = Set.new
+        valid = OutputSnapshot.valid?(snapshot)
+        while name && seen.add?(name)
+          local = valid && snapshot["local"] == name
+          @producers.merge(@local_suppliers.fetch(name, []) - [key]) unless local
+          break if local || !initial.key?(name)
+
+          layout = initial[name]
+          break unless layout.respond_to?(:data)
+
+          name = layout.data["layout"]
+          initial = @site.layouts
+        end
       end
 
       def supplier_inputs_changed?(snapshot, document)

@@ -25,6 +25,12 @@ module Jekyll
         end
       end
 
+      def to_proc
+        return super unless @carve_reads
+
+        ->(name) { self[name] }
+      end
+
       def delete(name, &block)
         @carve_reads&.add(name) unless @carve_writes&.include?(name)
         @carve_writes&.add(name)
@@ -136,7 +142,7 @@ module Jekyll
       end
 
       def choice(site, layout)
-        return { "present" => true } unless layout
+        return { "value" => layout } unless layout
 
         file = layout.instance_variable_get(:@carve_read_state)
         unless file
@@ -322,7 +328,7 @@ module Jekyll
       end
 
       def self.selections?(choices)
-        choices.values.all? { |value| value.nil? || value == { "present" => true } || (value.is_a?(Hash) && value["state"].is_a?(String)) }
+        choices.values.all? { |value| value.nil? || value == { "value" => nil } || value == { "value" => false } || (value.is_a?(Hash) && value["state"].is_a?(String)) }
       end
 
       def self.paths?(values)
@@ -363,7 +369,7 @@ module Jekyll
         @inputs = {}
         @initial = requested && requested != "none" ? site.carve_initial_inputs([requested]) : {}
         @incomplete = !requested.nil? && @raw.nil?
-        @data_choice = site.carve_initial_inputs([@raw]) unless @raw.nil?
+        @data_choice = site.carve_initial_inputs([@raw]) unless @incomplete
         @later_readers = {}
         @resolutions = {}
         @dependencies = {}
@@ -391,7 +397,12 @@ module Jekyll
         [path.is_a?(String) ? String.new(path) : nil, !!page.data["collection"]]
       end
 
+      def self.custom_map?(map)
+        !map.default_proc.nil? || !map.default.nil? || map.compare_by_identity?
+      end
+
       def self.resolution_changed?(site, snapshot, page)
+        return true if custom_map?(site.layouts) || (page.respond_to?(:renderer) && custom_map?(page.renderer.layouts))
         return true if snapshot["enumerated"] && !snapshot["enumerated"].eql?(site.layouts.keys)
         return true unless snapshot["relative_base"] == relative_base(page)
         return true if snapshot["collections_dir"] != site.config["collections_dir"].to_s
@@ -417,6 +428,8 @@ module Jekyll
       end
 
       def stage(entry, output, page)
+        @incomplete = true if self.class.custom_map?(page.site.layouts)
+        @incomplete = true if page.respond_to?(:renderer) && self.class.custom_map?(page.renderer.layouts)
         @relative_base = self.class.relative_base(page)
         @external.rendered(@key, @dependencies, @files, page)
         @entry = entry

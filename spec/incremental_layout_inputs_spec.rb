@@ -278,4 +278,55 @@ RSpec.describe "Incremental layout inputs" do
     site("nil_parent_spec" => true).process
     expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
   end
+
+  it "discovers a locally consumed alias for a new parent request" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["local_parent_spec"] && page.name == "a.crv"
+
+      page.site.layouts["base"] = page.site.layouts["plain"]
+    end
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("_layouts/child.html", "---\nlayout: base\n---\n{{ content }}")
+    write("a.crv", "---\nlayout: base\n---\nproducer")
+    site("local_parent_spec" => true).process
+    write("z.crv", "---\nlayout: child\n---\nconsumer")
+    site("local_parent_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "records Liquid layout data even without an explicit request" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.layouts[nil] = current.layouts["plain"] if current.config["nil_data_spec"]
+    end
+    write("_layouts/plain.html", "---\nlabel: new\n---\n{{ content }}")
+    write("pg.crv", "---\n---\nhello {{ layout.label }}")
+    site.process
+    site("nil_data_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  %w[default proc false].each do |method|
+    it "observes layout choices made through #{method}" do
+      Jekyll::Hooks.register :site, :pre_render do |current, _|
+        next unless current.config["typed_lookup_spec"] == method
+
+        layouts = current.layouts
+        layouts.default = layouts["preferred"] || layouts["fallback"] if method == "default"
+        layouts["choice"] = layouts.key?("preferred") ? false : nil if method == "false"
+      end
+      Jekyll::Hooks.register :pages, :pre_render do |page|
+        next unless page.site.config["typed_lookup_spec"] == method
+
+        layouts = page.site.layouts
+        layouts["base"] = %w[preferred fallback].filter_map(&layouts).first if method == "proc"
+        page.data["layout"] = layouts["choice"] == false ? "preferred" : "fallback" if method == "false"
+      end
+      write("pg.crv", "---\nlayout: base\n---\nhello")
+      write("_layouts/fallback.html", "<aside>{{ content }}</aside>")
+      site("typed_lookup_spec" => method).process
+      write("_layouts/preferred.html", "<main>{{ content }}</main>")
+      site("typed_lookup_spec" => method).process
+      expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+    end
+  end
 end
