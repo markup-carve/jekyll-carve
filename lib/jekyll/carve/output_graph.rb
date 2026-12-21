@@ -70,13 +70,28 @@ module Jekyll
         end
       end
 
-      def producer?(key)
+      def late_registration(key, path)
+        @tracked[key]&.each do |snapshot, document|
+          next if snapshot["includes"].key?(path) || snapshot["layout_files"].key?(path)
+
+          @site.carve_require_writer(document)
+          changed(key)
+        end
+      end
+
+      def producer?(key, document)
         return true if @producers.include?(key)
 
         @supplier_records.fetch(key, []).any? do |record|
           next true unless record["source"].eql?(@site.carve_file_state(key))
           next true if record["enumerated"] && !record["enumerated"].eql?(@site.layouts.keys)
 
+          unless record["renderer"].empty?
+            next true unless document.respond_to?(:renderer)
+
+            renderer = LayoutSelection.new(@site, document.renderer.layouts)
+            next true unless renderer.inputs(record["renderer"].keys).eql?(record["renderer"])
+          end
           !@selection.inputs(record["lookups"].keys).eql?(record["lookups"])
         end
       end
@@ -151,6 +166,7 @@ module Jekyll
       def index_supplier(source, record)
         unless record.is_a?(Hash) && OutputSnapshot.enumeration?(record) && OutputSnapshot.paths?(record["inputs"]) &&
                OutputSnapshot.layout_keys?(record["names"]) && OutputSnapshot.layout_keys?(record["local"]) &&
+               record["renderer"].is_a?(Hash) && OutputSnapshot.selections?(record["renderer"]) &&
                record["lookups"].is_a?(Hash) && OutputSnapshot.selections?(record["lookups"])
           @producers.add(source)
           return

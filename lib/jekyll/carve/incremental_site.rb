@@ -59,7 +59,7 @@ module Jekyll
       def carve_post_render_output(document)
         return unless @carve_post_render && !@carve_replaying && @carve_skipped.key?(document)
 
-        carve_graph.check_destination(document)
+        carve_graph.final_destinations
         carve_replay_writers unless @carve_replay.empty?
       end
 
@@ -174,6 +174,10 @@ module Jekyll
           carve_layout_report(@carve_document).dependency(path)
         else
           @carve_external.register(key, path, probe: !@carve_other_document)
+          if @carve_post_render && !@carve_replaying
+            carve_graph.late_registration(key, path)
+            carve_replay_writers unless @carve_replay.empty?
+          end
         end
       end
 
@@ -253,7 +257,7 @@ module Jekyll
           @carve_original = @carve_selection = LayoutSelection.new(self, layouts)
         end
         source_key = document.is_a?(Document) ? document.path : in_source_dir(document.relative_path)
-        regenerator.carve_pending[document] = true if carve_graph.producer?(source_key)
+        regenerator.carve_pending[document] = true if carve_graph.producer?(source_key, document)
         @carve_candidate = document
         converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
         @carve_other_document = !converter
@@ -282,9 +286,11 @@ module Jekyll
         end
         report = @carve_reports[document] if before_layouts && document.output && @carve_key
         report&.hook_inputs(self)
+        @carve_renderer_inputs = {}
         if @carve_renderer_map
           map = @carve_renderer_map
           report&.renderer_inputs(self, map)
+          @carve_renderer_inputs = carve_supplier_renderer(map) unless @carve_key
           map.carve_reads = map.carve_writes = nil if map.is_a?(ReaderMap) && !map.frozen?
           @carve_renderer_map = nil
         end
@@ -359,6 +365,7 @@ module Jekyll
           siblings << {
             "source" => carve_file_state(source), "inputs" => inputs,
             "lookups" => @carve_key ? {} : carve_supplier_lookups,
+            "renderer" => @carve_renderer_inputs,
             "enumerated" => enumerated,
             "names" => carve_supplier_names(changed - local),
             "local" => carve_supplier_names(changed & local)
@@ -373,7 +380,15 @@ module Jekyll
         names.map { |name| LayoutSelection.key(name) }
       end
 
+      def carve_supplier_renderer(map)
+        return unless map.is_a?(ReaderMap) && !map.frozen? && map.carve_reads && !map.carve_reads.enumerated
+
+        keys = carve_supplier_names(map.carve_reads)
+        LayoutSelection.new(self, map).inputs(keys) if keys
+      end
+
       def carve_supplier_lookups
+        return unless @carve_observed_map.equal?(layouts) && layouts.is_a?(ReaderMap) && !layouts.frozen?
         return if @carve_reads.any? { |name| !name.nil? && LayoutSelection.key(name).nil? }
 
         names = @carve_reads.map { |name| LayoutSelection.key(name) }
@@ -414,7 +429,13 @@ module Jekyll
       def carve_layout_identity(layout)
         data = layout.data if layout.respond_to?(:data)
         content = layout.content if layout.respond_to?(:content)
-        [layout.object_id, data.hash, content.hash, LayoutSelection.key(data && data["layout"])]
+        [layout.object_id, carve_data_identity(data), content.hash, LayoutSelection.key(data && data["layout"])]
+      end
+
+      def carve_data_identity(data)
+        Marshal.dump(data).hash
+      rescue TypeError, ArgumentError
+        data.hash
       end
 
       def carve_local_layout?(name)

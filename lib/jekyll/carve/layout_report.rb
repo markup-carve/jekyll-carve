@@ -85,7 +85,8 @@ module Jekyll
           @carve_writes&.merge(map.keys)
         end
         filters = [@carve_layout_filter] + maps.filter_map { |map| map.instance_variable_get(:@carve_layout_filter) }
-        super.tap { @carve_layout_filter = filters.flatten.uniq }
+        rules = filters.flatten.compact.uniq
+        super.tap { @carve_layout_filter = rules.empty? ? nil : rules }
       end
       alias update merge!
 

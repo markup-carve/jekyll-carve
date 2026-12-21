@@ -615,4 +615,76 @@ RSpec.describe "Incremental layout inputs" do
     expect(File.read(File.join(@out, "b.html"))).to include("hello")
     expect(Jekyll::Carve::OutputSnapshot.valid_rules?([])).to be(false)
   end
+
+  it "applies a site transformation to a skipped writer after another page moves" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["competing_footer_spec"]
+
+      page = current.pages.first
+      page.data["permalink"] = "/notes/b.html"
+      page.instance_variable_set(:@url, nil)
+      page.instance_variable_set(:@destination, nil)
+      doc = current.collections["notes"].docs.first
+      doc.output += "footer" if doc.output
+    end
+    write("a.crv", "---\nregenerate: true\n---\nfirst")
+    write("_notes/b.crv", "---\n---\nlast")
+    site.process
+    site("competing_footer_spec" => true).process
+    expect(File.read(File.join(@out, "notes/b.html"))).to match(/last.*footer\z/m)
+  end
+
+  it "replays before applying a newly registered site transformation" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["registered_footer_spec"]
+
+      page = current.pages.first
+      input = current.in_source_dir("_preferred")
+      input = current.in_source_dir("_fallback") unless File.file?(input)
+      current.regenerator.add_dependency(current.in_source_dir(page.relative_path), input)
+      page.output += File.read(input) if page.output
+    end
+    write("pg.crv", "---\n---\nhello")
+    write("_fallback", "old")
+    site("registered_footer_spec" => true).process
+    write("_preferred", "new")
+    site("registered_footer_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to match(/hello.*new\z/m)
+  end
+
+  it "rechecks renderer-specific choices on a Markdown supplier" do
+    skip "requires Page#renderer" unless Jekyll::Page.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.first.renderer.layouts = current.layouts.dup if current.config["producer_renderer_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["producer_renderer_spec"] && page.name == "a.md"
+
+      map = page.renderer.layouts
+      page.site.layouts["base"] = map["preferred"] if map.key?("preferred")
+    end
+    write("a.md", "---\n---\nproducer")
+    write("z.crv", "---\nlayout: base\n---\nhello")
+    site("producer_renderer_spec" => true).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    site("producer_renderer_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "detects order-only layout changes in nested data" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["ordered_data_spec"] && page.name == "a.md"
+
+      items = page.site.layouts["base"].data["items"]
+      items["first"] = items.delete("first")
+    end
+    write("a.md", "---\n---\nproducer")
+    write("_layouts/base.html", "---\nitems: {first: 1, second: 2}\n---\n{{ content }}")
+    2.times do |index|
+      write("z.crv", "---\nlayout: base\n---\n#{index} {% for item in layout.items %}{{ item[0] }} {% endfor %}")
+      site("ordered_data_spec" => true).process
+      expect(File.read(File.join(@out, "z.html"))).to include("second first")
+    end
+  end
 end
