@@ -11,6 +11,8 @@ module Jekyll
 
         @carve_external ||= BuildDependencies.new(regenerator)
         @carve_producers = {}
+        @carve_mutations = []
+        @carve_marked = 0
         @carve_skipped = {}.compare_by_identity
         @carve_replay = []
         @carve_files = {}
@@ -189,13 +191,14 @@ module Jekyll
           # A later page may rely on a layout alias installed by this hook.
           after_layouts = carve_layout_signature
           unless before_layouts.eql?(after_layouts)
+            @carve_mutations << entry
             (before_layouts.keys | layouts.keys).each do |name|
-              @carve_producers[name] = entry unless before_layouts[name].eql?(after_layouts[name])
+              @carve_producers[name] = @carve_mutations.size unless before_layouts[name].eql?(after_layouts[name])
             end
           end
         end
         if document.output && @carve_graph
-          @carve_graph.rendered(@carve_key, document) if @carve_key
+          @carve_graph.rendered(@carve_key, document)
           @carve_graph.after_render unless before_layouts.eql?(after_layouts)
         end
         @carve_skipped[document] = payload if @carve_candidate && !before_layouts
@@ -219,8 +222,14 @@ module Jekyll
       end
 
       def carve_layout_consumer(name)
-        producer = @carve_producers[name]
-        producer["carve_supplies_layouts"] = true if producer
+        # A hook may construct its alias from an earlier hook's alias.
+        count = @carve_producers[name]
+        return unless count
+
+        while @carve_marked < count
+          @carve_mutations[@carve_marked]["carve_supplies_layouts"] = true
+          @carve_marked += 1
+        end
       end
 
       def carve_retry?

@@ -187,6 +187,19 @@ module Jekyll
       end
     end
 
+    # Metadata must load before plugins, so check the built-in representation
+    # at both read boundaries instead of serializing plugin classes.
+    module OutputSnapshot
+      MAPS = %w[includes indirect renderer layouts layout_files registrations
+                upstream resolutions later_readers].freeze
+
+      def self.valid?(record)
+        record.is_a?(Hash) && record["destination"].is_a?(String) &&
+          record.key?("source") && record.key?("safe") &&
+          MAPS.all? { |field| record[field].is_a?(Hash) }
+      end
+    end
+
     # A report belongs to one render. Record actual objects as Jekyll visits
     # them, so the renderer owns cycle detection and parent resolution.
     class LayoutReport
@@ -197,6 +210,7 @@ module Jekyll
         @external = external
         @requested = requested
         @reader = site.carve_reader_filter
+        @safe = site.safe
         @raw = site.carve_raw_request
         @rules = {}
         @files = {}
@@ -226,6 +240,7 @@ module Jekyll
       end
 
       def self.resolution_changed?(site, snapshot)
+        return true if !snapshot["resolutions"].empty? && snapshot["safe"] != site.safe
         return true if snapshot.fetch("later_readers", {}).any? do |name, (rules, prior)|
           reader_files(site, name, rules) != prior
         end
@@ -282,7 +297,7 @@ module Jekyll
         end
         paths = direct.keys | indirect.keys | @files.keys
         {
-          "later_readers" => @later_readers,
+          "safe" => @safe, "later_readers" => @later_readers,
           "filter" => @rules.empty? ? nil : @reader,
           "registrations" => paths.to_h { |path| [path, @external.initial(path)] },
           "destination" => destination, "registered" => @external.initial(@key),

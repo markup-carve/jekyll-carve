@@ -86,4 +86,98 @@ RSpec.describe "Late incremental render decisions" do
     expect(current).not_to receive(:carve_layout_signature)
     current.process
   end
+
+  it "replays a skipped Carve collection writer after a late page move" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      next unless doc.site.config["late_carve_spec"] && doc.data["regenerate"]
+
+      doc.site.pages.first.data["permalink"] = "/hooked/"
+    end
+    write("_notes/a.crv", "---\npermalink: /hooked/\n---\nlast")
+    write("_notes/z.md", "---\nregenerate: true\n---\ntrigger")
+    write("later.crv", "---\nregenerate: true\n---\nfirst")
+    2.times do
+      site("late_carve_spec" => true).process
+      expect(File.read(File.join(@out, "hooked/index.html"))).to include("last")
+    end
+  end
+
+  it "honors collection order when a Markdown hook moves onto a Carve output" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      doc.data["permalink"] = "/hooked/" if doc.site.config["moving_md_spec"] && doc.basename == "a.md"
+    end
+    write("_notes/a.md", "---\nregenerate: true\n---\nfirst")
+    write("_notes/z.crv", "---\npermalink: /hooked/\n---\nlast")
+    2.times do
+      site("moving_md_spec" => true).process
+      expect(File.read(File.join(@out, "hooked/index.html"))).to include("last")
+    end
+  end
+
+  it "replays prerequisite layout aliases" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.pages.sort_by!(&:name) if current.config["chained_alias_spec"]
+    end
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["chained_alias_spec"]
+
+      layouts = page.site.layouts
+      layouts["middle"] = layouts["plain"] if page.name == "a.md"
+      layouts["base"] = layouts["middle"] if page.name == "b.md"
+    end
+    write("a.md", "---\n---\nproducer")
+    write("b.md", "---\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("z.crv", "---\nlayout: base\n---\nconsumer")
+    2.times do
+      site("chained_alias_spec" => true).process
+      expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+    end
+  end
+
+  it "keeps a document subclass renderer independent from the destination probe" do
+    skip "requires Document#renderer" unless Jekyll::Document.method_defined?(:renderer)
+
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      next unless current.config["probe_subclass_spec"]
+
+      docs = current.collections["notes"].docs
+      old = docs.pop
+      doc = Class.new(Jekyll::Document).new(old.path, site: current, collection: old.collection)
+      doc.read
+      doc.renderer.layouts = current.layouts
+      docs << doc
+    end
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      doc.data["permalink"] = "/custom.xml" if doc.site.config["probe_subclass_spec"]
+    end
+    write("_notes/pg.crv", "---\nregenerate: true\n---\nhello")
+    site("probe_subclass_spec" => true).process
+    expect(File).to exist(File.join(@out, "custom.xml"))
+  end
+
+  it "checks Liquid include eligibility when safe mode changes" do
+    Jekyll::Hooks.register :site, :pre_render do |current, _|
+      current.includes_load_paths << current.in_source_dir("_theme") if current.config["safe_priority_spec"]
+    end
+    write("pg.crv", "---\n---\n{% include header.html %}")
+    write("_theme/header.html", "old")
+    write("_store/new.html", "new")
+    FileUtils.mkdir_p(File.join(@source, "_includes"))
+    File.symlink("../_store/new.html", File.join(@source, "_includes/header.html"))
+    site("safe" => true, "safe_priority_spec" => true).process
+    site("safe" => false, "safe_priority_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("new")
+  end
+
+  it "regenerates when persisted layout selections are incomplete" do
+    write("pg.crv", "---\n---\nhello")
+    site.process
+    current = site
+    output = File.join(@out, "pg.html")
+    current.regenerator.metadata.fetch(current.in_source_dir("pg.crv")).fetch("carve_outputs").fetch(output).delete("renderer")
+    File.write(output, "stale")
+    current.process
+    expect(File.read(output)).to include("hello")
+  end
 end

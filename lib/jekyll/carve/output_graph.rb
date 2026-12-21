@@ -16,7 +16,7 @@ module Jekyll
         @covered = Set.new
         @paths = {}
         @owners = {}
-        @other_writers = {}
+        @writers = {}
         @document_paths = {}.compare_by_identity
         @converters = site.converters.grep(Jekyll::Carve::Converter)
         @tracked = {}
@@ -51,12 +51,17 @@ module Jekyll
         current = IncludeEdges.output_path(document)
         return if old == current
 
+        @writers[old].delete(document)
+        @document_paths[document] = current
+        competitors = (@writers[current] ||= {}.compare_by_identity)
+        if key || competitors.value?(true)
+          competitors.each_key { |writer| @site.carve_require_writer(writer) }
+        end
+        competitors[document] = !key.nil?
+        return unless key
+
         @paths[key].delete(old)
         @paths[key] << current
-        @document_paths[document] = current
-        @stale.add(@owners[current]) if @owners[current]
-        @owners[current] = key
-        @other_writers[current]&.each { |writer| @site.carve_require_writer(writer) }
         changed(key)
       end
 
@@ -98,7 +103,8 @@ module Jekyll
           next if @document_paths.key?(document)
 
           path = IncludeEdges.output_path(probe(document), @site.dest)
-          (@other_writers[path] ||= []) << document
+          @document_paths[document] = path
+          (@writers[path] ||= {}.compare_by_identity)[document] = false
           owner = @owners[path]
           next unless owner
 
@@ -109,9 +115,9 @@ module Jekyll
 
       def probe(document)
         copy = document.clone(freeze: false)
-        if [Page, Document].include?(document.class)
-          copy.instance_variable_set(:@renderer, nil)
-          copy.instance_variable_set(:@destination, nil)
+        if document.is_a?(Page) || document.is_a?(Document)
+          copy.instance_variable_set(:@renderer, nil) if document.instance_variable_get(:@renderer).is_a?(Jekyll::Renderer)
+          copy.instance_variable_set(:@destination, nil) if [Page, Document].include?(document.method(:destination).owner)
         end
         copy
       end
@@ -125,7 +131,7 @@ module Jekyll
         @paths[key] ||= []
         if copy.is_a?(Document) && !copy.write?
           hidden = @site.regenerator.metadata.dig(key, "carve_unwritten", @destination)
-          hidden ? track(key, document, hidden) : @changed.add(key)
+          OutputSnapshot.valid?(hidden) ? track(key, document, hidden) : @changed.add(key)
           return
         end
 
@@ -134,11 +140,12 @@ module Jekyll
           @stale.add(previous)
           @stale.add(key)
         end
+        (@writers[path] ||= {}.compare_by_identity)[document] = true
         @owners[path] = key
         @document_paths[document] = path
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
-        unless snapshot && snapshot["destination"] == @destination
+        unless OutputSnapshot.valid?(snapshot) && snapshot["destination"] == @destination
           @changed.add(key)
           return
         end

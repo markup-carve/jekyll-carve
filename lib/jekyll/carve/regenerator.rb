@@ -622,7 +622,7 @@ module Jekyll
 
         path = IncludeEdges.output_path(document)
         snapshot = entry.dig(IncludeEdges::OUTPUTS, path)
-        if !snapshot || !File.exist?(path) || snapshot["requested"] != document.data["layout"]&.to_s ||
+        if !OutputSnapshot.valid?(snapshot) || !File.exist?(path) || snapshot["requested"] != document.data["layout"]&.to_s ||
            !snapshot["raw"].eql?(site.carve_raw_request) || site.carve_registrations(key) != snapshot["registered"] ||
            output_changed?(snapshot, entry) || site.carve_graph.stale?(key)
           site.carve_graph.changed(key)
