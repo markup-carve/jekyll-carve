@@ -67,7 +67,7 @@ module Jekyll
       def late_registration(key, path)
         ([key] + @consumers.fetch(key, [])).uniq.each do |source|
           @tracked[source]&.each do |snapshot, document|
-            next if snapshot["upstream"].key?(path)
+            next if source != key && snapshot["upstream"].key?(path)
 
             @site.carve_require_writer(document)
             changed(source)
@@ -94,6 +94,32 @@ module Jekyll
 
       def paths(key)
         @paths[key]&.sort
+      end
+
+      def watch_moves
+        @moves = {}.compare_by_identity
+        @document_paths.each_key do |document|
+          next unless document.respond_to?(:data) && document.data.instance_of?(Hash) && !document.data.frozen?
+
+          document.data.extend(PermalinkWrites) unless document.data.is_a?(PermalinkWrites)
+          document.data.carve_move = -> { @moves[document] = true }
+        end
+      end
+
+      def check_moves
+        @moves.each_key { |document| check_destination(document) }
+        @moves.clear
+      end
+
+      def stop_watching_moves
+        return unless @moves
+
+        @document_paths.each_key do |document|
+          next unless document.respond_to?(:data) && document.data.is_a?(PermalinkWrites)
+
+          document.data.carve_move = nil unless document.data.frozen?
+        end
+        @moves = nil
       end
 
       def final_destinations

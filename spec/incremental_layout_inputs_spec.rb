@@ -740,4 +740,62 @@ RSpec.describe "Incremental layout inputs" do
     site("batch_inspection_spec" => true).process
     expect(checks).to eq(2)
   end
+
+  it "restores a static file after a late collection owner leaves" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["late_static_owner_spec"]
+
+      doc = current.collections["notes"].docs.first
+      doc.data["permalink"] = "/pg.html"
+      doc.instance_variable_set(:@url, nil)
+      doc.instance_variable_set(:@destination, nil)
+    end
+    write("pg.html", "static")
+    site.process
+    write("_notes/pg.crv", "---\n---\ncollection")
+    site("late_static_owner_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("collection")
+    site("exclude" => ["_notes"]).process
+    expect(File.read(File.join(@out, "pg.html"))).to eq("static")
+  end
+
+  it "rechecks a fresh reader's missing fallback input" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["fresh_input_spec"]
+
+      current = page.site
+      original = current.exclude
+      current.exclude = original - ["preferred.html"]
+      fresh = Jekyll::LayoutReader.new(current).read
+      current.exclude = original
+      current.layouts["base"] = fresh["preferred"] || current.layouts["fallback"]
+    end
+    write("pg.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/fallback.html", "<aside>{{ content }}</aside>")
+    site("fresh_input_spec" => true, "exclude" => ["preferred.html"]).process
+    write("_layouts/preferred.html", "<main>{{ content }}</main>")
+    site("fresh_input_spec" => true, "exclude" => ["preferred.html"]).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("<main>")
+  end
+
+  it "preserves the first transformation before a second late input changes" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["two_inputs_spec"]
+
+      page = current.pages.first
+      footer = File.file?(current.in_source_dir("_new")) ? "_new" : "_old"
+      ["_header", footer].each do |name|
+        path = current.in_source_dir(name)
+        current.regenerator.add_dependency(current.in_source_dir(page.relative_path), path)
+        page.output += File.read(path) if page.output
+      end
+    end
+    write("pg.crv", "---\n---\nhello")
+    write("_header", "header")
+    write("_old", "old")
+    site("two_inputs_spec" => true).process
+    write("_new", "new")
+    site("two_inputs_spec" => true).process
+    expect(File.read(File.join(@out, "pg.html"))).to include("headernew")
+  end
 end

@@ -449,12 +449,16 @@ module Jekyll
       end
 
       def written(page)
-        return unless @entry && @output == IncludeEdges.output_path(page)
+        return unless @entry
 
+        path = IncludeEdges.output_path(page)
+        destination = IncludeEdges.resolve(page.site.dest)
         snapshots = (@entry[IncludeEdges::OUTPUTS] ||= {})
-        return if @incomplete
-
-        snapshots[@output] = snapshot(IncludeEdges.resolve(page.site.dest))
+        snapshots[path] = if @incomplete || @output != path
+                            { "destination" => destination }
+                          else
+                            snapshot(destination)
+                          end
         @entry = nil
         snapshots
       end
@@ -515,6 +519,17 @@ module Jekyll
           return
         end
         @initial.merge!(site.carve_initial_inputs(reads.map { |name| LayoutSelection.key(name) }))
+      end
+
+      def fresh_reader(site, reads, rules)
+        return unless reads
+
+        @incomplete = true if reads.enumerated
+        reads.each do |name|
+          next unless name.is_a?(String) && IncludeEdges.layout_key?(name)
+
+          @later_readers[String.new(name)] = [rules, self.class.reader_files(site, name, rules)]
+        end
       end
 
       def hook_inputs(site)

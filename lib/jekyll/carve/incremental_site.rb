@@ -5,6 +5,15 @@ module Jekyll
     # A failed process may have advanced metadata for any subset of the
     # site, even when no output was written. Retry through a complete pass
     # without rolling back plugin changes or already written files.
+    module PermalinkWrites
+      attr_accessor :carve_move
+
+      def []=(name, value)
+        super.tap { @carve_move&.call if name == "permalink" }
+      end
+      alias store []=
+    end
+
     module DeferredOutput
       def output
         value = super
@@ -51,16 +60,21 @@ module Jekyll
         end
       ensure
         @carve_post_render = false
+        @carve_graph&.stop_watching_moves
       end
 
       def carve_post_render!
-        @carve_post_render = true if incremental?
+        return unless incremental?
+
+        @carve_post_render = true
+        carve_graph.watch_moves
       end
 
       def carve_post_render_output(document)
         return unless @carve_post_render && !@carve_replaying && @carve_skipped.key?(document)
 
         if @carve_inspected
+          carve_graph.check_moves
           carve_graph.check_destination(document)
         else
           @carve_inspected = true
@@ -160,6 +174,14 @@ module Jekyll
             layouts.carve_writes = @carve_writes
           end
         end
+      end
+
+      def carve_fresh_reader(map, rules)
+        return unless @carve_before && @carve_key
+
+        map.carve_reads = ReaderMap::Reads.new
+        map.carve_writes = Set.new
+        (@carve_fresh ||= []) << [map, rules]
       end
 
       def carve_enumerated_keys
@@ -292,10 +314,21 @@ module Jekyll
         end
         report = @carve_reports[document] if before_layouts && document.output && @carve_key
         report&.hook_inputs(self)
+        @carve_fresh&.each do |fresh, rules|
+          report&.fresh_reader(self, fresh.carve_reads, rules)
+          fresh.carve_reads = fresh.carve_writes = nil unless fresh.frozen?
+        end
+        @carve_fresh = nil
         @carve_renderer_inputs = {}
         if @carve_renderer_map
           map = @carve_renderer_map
           report&.renderer_inputs(self, map)
+          if map.is_a?(ReaderMap) && map.carve_reads
+            map.carve_reads.to_a.each do |name|
+              layout = map[name]
+              @carve_reads.merge(@carve_aliases.fetch(layout.object_id, [])) if layout
+            end
+          end
           @carve_renderer_inputs = carve_supplier_renderer(map) unless @carve_key
           map.carve_reads = map.carve_writes = nil if map.is_a?(ReaderMap) && !map.frozen?
           @carve_renderer_map = nil
