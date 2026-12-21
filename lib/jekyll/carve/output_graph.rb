@@ -17,6 +17,7 @@ module Jekyll
         @suppliers = {}
         @local_suppliers = {}
         @prerequisites = {}
+        @supplier_records = {}
         @selection = LayoutSelection.new(site, site.layouts)
         index_metadata(site)
         @changed = Set.new
@@ -70,7 +71,14 @@ module Jekyll
       end
 
       def producer?(key)
-        @producers.include?(key)
+        return true if @producers.include?(key)
+
+        @supplier_records.fetch(key, []).any? do |record|
+          next true unless record["source"].eql?(@site.carve_file_state(key))
+          next true if record["enumerated"] && !record["enumerated"].eql?(@site.layouts.keys)
+
+          !@selection.inputs(record["lookups"].keys).eql?(record["lookups"])
+        end
       end
 
       def paths(key)
@@ -79,8 +87,12 @@ module Jekyll
 
       def final_destinations
         @document_paths.each_key do |document|
-          rendered(@sources[document], document)
+          check_destination(document)
         end
+      end
+
+      def check_destination(document)
+        rendered(@sources[document], document)
       end
 
       def rendered(key, document)
@@ -143,13 +155,7 @@ module Jekyll
           @producers.add(source)
           return
         end
-        @producers.add(source) if record["enumerated"] && !record["enumerated"].eql?(@site.layouts.keys)
-        record["lookups"].each do |name, prior|
-          next if prior && !@site.layouts.key?(name) && !record["inputs"].empty?
-
-          @producers.add(source) unless @selection.inputs([name])[name].eql?(prior)
-        end
-
+        (@supplier_records[source] ||= []) << record
         (@prerequisites[source] ||= []).concat(record["inputs"])
         record["names"].each { |name| (@suppliers[name] ||= []) << source }
         record["local"].each { |name| (@local_suppliers[name] ||= []) << source }

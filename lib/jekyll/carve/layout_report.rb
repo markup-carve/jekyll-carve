@@ -345,10 +345,16 @@ module Jekyll
         end
       end
 
+      def self.valid_rules?(rules)
+        return filter?(rules) unless rules.is_a?(Array)
+
+        !rules.empty? && rules.all? { |rule| filter?(rule) }
+      end
+
       def self.readers?(records)
         records.all? do |name, pair|
           name.is_a?(String) && IncludeEdges.layout_key?(name) && pair.is_a?(Array) &&
-            pair.size == 2 && pair.last.is_a?(Array) && [pair.first].flatten.all? { |rules| filter?(rules) }
+            pair.size == 2 && pair.last.is_a?(Array) && valid_rules?(pair.first)
         end
       end
     end
@@ -502,7 +508,7 @@ module Jekyll
       end
 
       def renderer_inputs(site, map)
-        reads = map.carve_reads if map.is_a?(ReaderMap)
+        reads = map.carve_reads if map.is_a?(ReaderMap) && !map.frozen?
         if !reads || reads.enumerated || reads.any? { |name| !name.nil? && LayoutSelection.key(name).nil? }
           @incomplete = true
           return
@@ -637,11 +643,11 @@ module Jekyll
       # out of Liquid. Track that selection only when Liquid actually runs.
       def assign_layout_data!
         map = layouts
-        reads = map.carve_reads if map.is_a?(ReaderMap)
+        reads = map.carve_reads if map.is_a?(ReaderMap) && !map.frozen?
         map.carve_reads = nil if reads
         super
       ensure
-        map.carve_reads = reads if reads
+        map.carve_reads = reads if reads && !map.frozen?
       end
 
       def render_document

@@ -548,4 +548,71 @@ RSpec.describe "Incremental layout inputs" do
     site("nil_supplier_spec" => true).process
     expect(File.read(File.join(@out, "z.html"))).to include("shown")
   end
+
+  it "preserves replacement output without replaying ordinary inspections" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["inspect_spec"]
+
+      current.pages.map(&:output)
+      next unless current.config["inspect_spec"] == "replace"
+
+      page = current.pages.first
+      page.data["permalink"] = "/moved.html"
+      page.instance_variable_set(:@url, nil)
+      page.instance_variable_set(:@destination, nil)
+      page.output = "replacement"
+    end
+    write("pg.crv", "---\n---\nhello")
+    site.process
+    current = site("inspect_spec" => "read")
+    current.process
+    expect(current.pages.first.output).to be_nil
+    site("inspect_spec" => "replace").process
+    expect(File.read(File.join(@out, "moved.html"))).to eq("replacement")
+  end
+
+  it "rechecks conditional assignments after an earlier page supplies the key" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["conditional_chain_spec"]
+
+      layouts = page.site.layouts
+      layouts["base"] = layouts["preferred"] if page.name == "a.md" && layouts.key?("preferred")
+      layouts["base"] = layouts["override"] if page.name == "b.md" && layouts.key?("base")
+    end
+    %w[a b].each { |name| write("#{name}.md", "---\n---\nproducer") }
+    write("z.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/override.html", "<main>{{ content }}</main>")
+    site("conditional_chain_spec" => true).process
+    write("_layouts/preferred.html", "<aside>{{ content }}</aside>")
+    site("conditional_chain_spec" => true).process
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  it "checks a producer edit separately for each destination" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["supplier_version_spec"] && page.data["enabled"]
+
+      page.site.layouts["base"] = page.site.layouts["plain"]
+    end
+    write("a.md", "---\n---\nproducer")
+    write("z.crv", "---\nlayout: base\n---\nhello")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    destinations = [@out, "#{@out}2"]
+    destinations.each { |dest| site(dest, "supplier_version_spec" => true).process }
+    write("a.md", "---\nenabled: true\n---\nproducer")
+    destinations.reverse_each do |dest|
+      site(dest, "supplier_version_spec" => true).process
+      expect(File.read(File.join(dest, "z.html"))).to include("<main>")
+    end
+  end
+
+  it "allows a page hook to freeze the layout map during rendering" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      page.site.layouts.freeze if page.site.config["freeze_during_spec"]
+    end
+    %w[a b].each { |name| write("#{name}.crv", "---\n---\nhello") }
+    site("freeze_during_spec" => true).process
+    expect(File.read(File.join(@out, "b.html"))).to include("hello")
+    expect(Jekyll::Carve::OutputSnapshot.valid_rules?([])).to be(false)
+  end
 end

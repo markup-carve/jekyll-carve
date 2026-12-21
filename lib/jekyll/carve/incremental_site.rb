@@ -7,6 +7,9 @@ module Jekyll
     # without rolling back plugin changes or already written files.
     module DeferredOutput
       def output
+        value = super
+        return value unless value.nil?
+
         site.carve_post_render_output(self)
         super
       end
@@ -56,8 +59,8 @@ module Jekyll
       def carve_post_render_output(document)
         return unless @carve_post_render && !@carve_replaying && @carve_skipped.key?(document)
 
-        carve_require_writer(document)
-        carve_replay_writers
+        carve_graph.check_destination(document)
+        carve_replay_writers unless @carve_replay.empty?
       end
 
       attr_reader :carve_original_rules, :carve_original_map
@@ -119,7 +122,10 @@ module Jekyll
 
       def carve_require_writer(writer)
         regenerator.carve_pending[writer] = true
-        @carve_replay << [writer, @carve_skipped.delete(writer)] if @carve_skipped.key?(writer)
+        return unless @carve_skipped.key?(writer)
+
+        payload = @carve_skipped.delete(writer)
+        @carve_replay << [writer, payload] if writer.output.nil?
       end
 
       def carve_before_hooks(document)
@@ -322,7 +328,7 @@ module Jekyll
         changed = names.select { |name| carve_update_identity(name) }
         changed |= @carve_writes.to_a
         if changed.empty?
-          if !@carve_key && (@carve_reads.enumerated || !@carve_reads.empty?)
+          if !@carve_key
             carve_save_supplier(source, [])
           else
             regenerator.metadata.dig(source, "carve_suppliers")&.delete(@carve_root) unless @carve_supplier_records.key?(source)
@@ -351,7 +357,7 @@ module Jekyll
           siblings = (@carve_supplier_records[source] ||= [])
           records[@carve_root] = siblings
           siblings << {
-            "inputs" => inputs,
+            "source" => carve_file_state(source), "inputs" => inputs,
             "lookups" => @carve_key ? {} : carve_supplier_lookups,
             "enumerated" => enumerated,
             "names" => carve_supplier_names(changed - local),
