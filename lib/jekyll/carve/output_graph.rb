@@ -46,6 +46,7 @@ module Jekyll
           end
         end
         @suppliers.each_value { |sources| @producers.merge(sources) } if @recheck_suppliers || !@changed.empty?
+        replay_local_suppliers unless @local_suppliers.empty?
         pending = @producers.to_a
         until pending.empty?
           inputs = @prerequisites[pending.pop]
@@ -91,6 +92,7 @@ module Jekyll
         current = IncludeEdges.output_path(document)
         return if old == current
 
+        @site.carve_require_writer(document)
         @writers[old].delete(document)
         @document_paths[document] = current
         competitors = (@writers[current] ||= {}.compare_by_identity)
@@ -137,12 +139,13 @@ module Jekyll
       private
 
       def index_supplier(source, record)
-        unless record.is_a?(Hash) && OutputSnapshot.paths?(record["inputs"]) &&
+        unless record.is_a?(Hash) && OutputSnapshot.enumeration?(record) && OutputSnapshot.paths?(record["inputs"]) &&
                OutputSnapshot.layout_keys?(record["names"]) && OutputSnapshot.layout_keys?(record["local"]) &&
                record["lookups"].is_a?(Hash) && OutputSnapshot.selections?(record["lookups"])
           @producers.add(source)
           return
         end
+        @producers.add(source) if record["enumerated"] && !record["enumerated"].eql?(@site.layouts.keys)
         record["lookups"].each do |name, prior|
           next if prior && !@site.layouts.key?(name) && !record["inputs"].empty?
 
@@ -245,10 +248,22 @@ module Jekyll
         track(key, document, snapshot)
       end
 
-      def discover_local_suppliers(key, document, requested, snapshot)
-        if !OutputSnapshot.valid?(snapshot) || snapshot["source"] != @site.carve_file_state(key)&.at(2)
-          @local_suppliers.each_value { |sources| @producers.merge(sources - [key]) } unless snapshot && snapshot.is_a?(Hash) && snapshot["local"]
+      def replay_local_suppliers
+        needs_lookup = @paths.keys.any? do |key|
+          records = @tracked[key]
+          next true unless records
+
+          records.any? do |snapshot, document|
+            next false if snapshot["local"]
+
+            @changed.include?(key) || snapshot["source"] != @site.carve_file_state(key)&.at(2) ||
+              supplier_inputs_changed?(snapshot, document) || LayoutReport.resolution_changed?(@site, snapshot, document)
+          end
         end
+        @local_suppliers.each_value { |sources| @producers.merge(sources) } if needs_lookup
+      end
+
+      def discover_local_suppliers(key, document, requested, snapshot)
         initial = document.respond_to?(:renderer) ? document.renderer.layouts : @site.layouts
         name = requested&.to_s
         seen = Set.new

@@ -576,7 +576,7 @@ module Jekyll
     module CycleSafeRegenerator
       # Jekyll memoizes this setting even when a reused site changes mode.
       def disabled?
-        !site.incremental?
+        self.disabled = !site.incremental?
       end
 
       def write_metadata

@@ -405,4 +405,75 @@ RSpec.describe "Incremental layout inputs" do
     site("dynamic_local_spec" => true).process
     expect(File.read(File.join(@out, "z.html"))).to include("<main>")
   end
+
+  it "keeps full-build permalink hooks ahead of destination checks" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      doc.data["permalink"] = "/hooked/" if doc.site.config["full_permalink_spec"]
+    end
+    write("_notes/pg.crv", "---\n---\nhello")
+    site("incremental" => false, "full_permalink_spec" => true).process
+    expect(File.read(File.join(@out, "hooked/index.html"))).to include("hello")
+  end
+
+  it "renders the skipped writer itself after a post-render move" do
+    Jekyll::Hooks.register :site, :post_render do |current, _|
+      next unless current.config["own_move_spec"]
+
+      page = current.pages.first
+      page.data["permalink"] = "/moved.html"
+      page.instance_variable_set(:@url, nil)
+      page.instance_variable_set(:@destination, nil)
+    end
+    write("pg.crv", "---\n---\nhello")
+    site.process
+    site("own_move_spec" => true).process
+    expect(File.read(File.join(@out, "moved.html"))).to include("hello")
+  end
+
+  it "reconsiders a local supplier when a registered file changes" do
+    Jekyll::Hooks.register :pages, :pre_render do |page|
+      next unless page.site.config["local_input_spec"]
+
+      current = page.site
+      if page.name == "a.crv"
+        current.layouts["base"] = current.layouts["plain"]
+      else
+        input = current.in_source_dir("_choice")
+        current.regenerator.add_dependency(current.in_source_dir(page.relative_path), input)
+        page.data["layout"] = File.read(input)
+      end
+    end
+    write("a.crv", "---\nlayout: base\n---\nproducer")
+    write("_layouts/plain.html", "<main>{{ content }}</main>")
+    write("z.crv", "---\n---\nhello")
+    %w[none base].each do |name|
+      write("_choice", name)
+      site("local_input_spec" => true).process
+    end
+    expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+  end
+
+  %w[enumeration object].each do |method|
+    it "observes conditional suppliers using #{method} lookups" do
+      token = Object.new
+      Jekyll::Hooks.register :site, :pre_render do |current, _|
+        next unless current.config["supplier_keys_spec"] == method && method == "object"
+
+        current.layouts[token] = current.layouts["preferred"] if current.layouts.key?("preferred")
+      end
+      Jekyll::Hooks.register :pages, :pre_render do |page|
+        next unless page.site.config["supplier_keys_spec"] == method && page.name == "a.md"
+
+        layouts = page.site.layouts
+        found = method == "object" ? layouts.key?(token) : layouts.keys.include?("preferred")
+        layouts["base"] = layouts["preferred"] if found
+      end
+      write("a.md", "---\n---\nproducer")
+      write("z.crv", "---\nlayout: base\n---\nhello")
+      site("supplier_keys_spec" => method).process
+      write("_layouts/preferred.html", "<main>{{ content }}</main>")
+      site("supplier_keys_spec" => method).process
+      expect(File.read(File.join(@out, "z.html"))).to include("<main>")
+    end
+  end
 end

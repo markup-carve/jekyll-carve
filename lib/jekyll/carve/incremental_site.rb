@@ -180,6 +180,7 @@ module Jekyll
       end
 
       def process
+        regenerator.disabled?
         regenerator.carve_pending.clear
         return super unless incremental?
 
@@ -287,9 +288,10 @@ module Jekyll
 
           names.merge(@carve_aliases.fetch(prior.first))
         end
+        @carve_supplier_keys = @carve_before.keys.map { |name| LayoutSelection.key(name) } if @carve_reads.enumerated
         changed = names.select { |name| carve_update_identity(name) }
         if changed.empty?
-          if !@carve_key && !@carve_reads.empty?
+          if !@carve_key && (@carve_reads.enumerated || !@carve_reads.empty?)
             carve_save_supplier(source, [])
           else
             regenerator.metadata.dig(source, "carve_suppliers")&.delete(@carve_root)
@@ -312,10 +314,13 @@ module Jekyll
         if entry
           local = @carve_reports[@carve_document]&.rules&.keys || []
           records = (entry["carve_suppliers"] ||= {})
+          if !@carve_key && @carve_reads.enumerated
+            enumerated = @carve_supplier_keys
+          end
           records[@carve_root] = {
             "inputs" => inputs,
             "lookups" => @carve_key ? {} : carve_supplier_lookups,
-
+            "enumerated" => enumerated,
             "names" => (changed - local).map { |name| LayoutSelection.key(name) }.compact,
             "local" => (changed & local).map { |name| LayoutSelection.key(name) }.compact
           }
@@ -324,6 +329,8 @@ module Jekyll
       end
 
       def carve_supplier_lookups
+        return if @carve_reads.any? { |name| !name.nil? && LayoutSelection.key(name).nil? }
+
         names = @carve_reads.map { |name| LayoutSelection.key(name) }
         @carve_selection.inputs(names)
       end
