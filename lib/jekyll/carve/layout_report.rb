@@ -287,6 +287,7 @@ module Jekyll
       def self.valid?(record)
         record.is_a?(Hash) && record["destination"].is_a?(String) &&
           record.key?("source") && [true, false].include?(record["safe"]) &&
+          (record["layout_reads"].nil? || LayoutReads.valid?(record["layout_reads"])) &&
           enumeration?(record) && record.key?("filter") && (record["filter"].nil? || filter?(record["filter"])) &&
           MAPS.all? { |field| record[field].is_a?(Hash) } &&
           requested?(record) && selections?(record["renderer"]) && selections?(record["layouts"]) &&
@@ -421,6 +422,7 @@ module Jekyll
         return true if snapshot.fetch("later_readers", {}).any? do |name, (rules, prior)|
           reader_files(site, name, rules) != prior
         end
+        return true if snapshot.fetch("layout_reads", []).any? { |record| !LayoutReads.current?(record) }
         return true if snapshot["filter"] && snapshot["filter"] != IncludeEdges.layout_filter(site)
         return true if snapshot.fetch("registrations", {}).any? { |key, inputs| site.carve_registrations(key) != inputs }
 
@@ -481,6 +483,7 @@ module Jekyll
         end
         paths = direct.keys | indirect.keys | @files.keys
         {
+          "layout_reads" => LayoutReads.snapshot(@entry),
           "relative_base" => @relative_base, "producers" => @producers, "collections_dir" => @collections_dir,
           "enumerated" => @enumerated, "safe" => @safe, "later_readers" => @later_readers,
           "filter" => @rules.empty? ? nil : @reader,
