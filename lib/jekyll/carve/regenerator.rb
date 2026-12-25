@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "layout_report"
+require_relative "layout_reads"
 require_relative "output_graph"
 require_relative "incremental_site"
 
@@ -224,9 +225,9 @@ module Jekyll
       # reported, or one kept earlier for a layout tie, that no page of the
       # source reports any more. A page that left the build keeps its list:
       # its output may come back unrendered.
-      # A watch that steers a layout file a page's last render requested is
-      # kept while the layout reader gets a layout from it. One it gets none
-      # from needs no watch: each output compares its selected layouts.
+      # A watch on a layout file a page's last render requested is kept, as
+      # Jekyll cannot register a missing layout. Where Jekyll gets no layout
+      # from that file, `LayoutReads` watches for one instead.
       def reconcile(regenerator)
         scans = {}
         regenerator.carve_reports.group_by { |(key, _), _| key }.each do |key, reports|
@@ -260,7 +261,7 @@ module Jekyll
 
         protected = owners.values.flatten | kept
         dropped = (dropped.uniq | (Array(entry.delete(TIED)) & watch.keys)) - protected
-        return if dropped.empty?
+        return if dropped.empty? && !entry.key?(LayoutReads::KEY)
 
         requested = layouts.flat_map do |output, names|
           dirs = now(dir_map[output])
@@ -270,18 +271,24 @@ module Jekyll
             [[name], dirs, by_name ? by_name[name] : filter]
           end
         end
+        LayoutReads.prune(entry, requested)
         above = links(site.source).first | (site.theme ? links(site.theme.root).first : [])
-        through = layout_links(requested, scans) - above
-        tied = dropped.select do |path|
+        named = tied(dropped, requested, layout_links(requested, scans) - above, above)
+        read = tied(named, requested, layout_links(requested, scans, read: true) - above, above, read: true)
+        (dropped - read).each { |path| watch.delete(path) }
+        LayoutReads.add(entry, requested) unless read.size == named.size
+        entry[TIED] = read unless read.empty?
+      end
+
+      # The dropped includes that steer a requested layout: by the names in
+      # the layouts directories, or with `read` only by files Jekyll reads.
+      def tied(dropped, requested, through, above, read: false)
+        dropped.select do |path|
           next true if linked_through?(path, through, above)
 
           candidates = hops(path)
-          next true if requested.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules) }
-
-          watch.delete(path)
-          false
+          requested.any? { |names, dirs, rules| names.any? && layout_hop?(candidates, names, dirs, rules, read: read) }
         end
-        entry[TIED] = tied unless tied.empty?
       end
 
       # A name `LayoutReader` could produce: relative, no `.`/`..` segment.
@@ -298,31 +305,29 @@ module Jekyll
       # What steers the requested layout files: every file or directory
       # link their paths pass through and the file they reach, each at its
       # real location. `scans` caches each lookup for one reconcile.
-      def layout_links(requested, scans)
+      def layout_links(requested, scans, read: false)
         requested.flat_map do |names, dirs, rules|
           Array(dirs).product(names).flat_map do |dir, name|
-            scans[[dir, name, rules]] ||= layout_file_links(dir, name, rules)
+            scans[[dir, name, rules, read]] ||= layout_file_links(dir, name, rules, read: read)
           end
         end.uniq
       end
 
-      # Nothing steers a name no file is read for.
-      def layout_file_links(dir, name, rules = nil)
-        base = File.join(dir, name)
-        parent = File.dirname(base)
-        stem = File.basename(base)
-        sub = File.dirname(name)
-        read = Dir.children(parent)
-                  .select { |child| child.b.match?(/\A[^.].*\./mn) && child.split(".")[0..-2].join(".") == stem }
-                  .select { |child| layout_read?(rules, dir, sub == "." ? child : File.join(sub, child)) }
-        return [] if read.empty?
+      # The directory links on the way count even while no layout file
+      # exists: re-pointing one can bring the layout in. With `read`, only
+      # the links to files Jekyll reads count.
+      def layout_file_links(dir, name, rules = nil, read: false)
+        on_the_way = links(File.dirname(File.join(dir, name))).first
+        files = LayoutReads.entries(dir, name, rules)
+        files.select! { |relative| LayoutReads.read?(rules, dir, relative) } if read
+        return [] if read && files.empty?
 
-        links(parent).first + read.flat_map do |child|
-          found, reached = links(File.join(parent, child))
+        on_the_way + files.flat_map do |relative|
+          found, reached = links(File.join(dir, relative))
           found + [reached]
         end
       rescue SystemCallError, ArgumentError, EncodingError
-        []
+        read ? [] : on_the_way || []
       end
 
       # A dropped include steers a layout when the layout leads through it
@@ -383,7 +388,7 @@ module Jekyll
       # A file Jekyll would read as a requested layout: under a layouts
       # directory, matching `**/*.*` and named as `LayoutReader#layout_name`
       # does, as written or at any hop of its symlinks, and read by the
-      # layout reader (`layout_read?`). A same-named file elsewhere is no
+      # layout reader (`layout_entry?`). A same-named file elsewhere is no
       # layout.
       def layout_file?(path, layouts, dirs, rules = nil)
         layout_hop?(hops(path), layouts, dirs, rules)
@@ -391,7 +396,7 @@ module Jekyll
 
       # Without recorded directories (metadata from before they were kept),
       # any path named like a requested layout counts, as it did then.
-      def layout_hop?(candidates, layouts, dirs, rules = nil)
+      def layout_hop?(candidates, layouts, dirs, rules = nil, read: false)
         candidates.any? do |candidate|
           next false unless File.basename(candidate).b.match?(/\A[^.].*\./mn)
           next layouts.any? { |name| candidate.split(".")[0..-2].join(".").end_with?("/#{name}") } if dirs.nil?
@@ -399,7 +404,7 @@ module Jekyll
           dirs.any? do |dir|
             relative = candidate.delete_prefix(dir)
             candidate.start_with?(dir) && layouts.include?(relative.split(".")[0..-2].join(".")) &&
-              layout_read?(rules, dir, relative)
+              (read ? LayoutReads.read?(rules, dir, relative) : layout_entry?(rules, relative))
           end
         rescue ArgumentError, EncodingError
           false
@@ -426,7 +431,7 @@ module Jekyll
       # under the recorded `rules`: no hidden directory (`Dir["**/*.*"]`),
       # then `EntryFilter`'s name rules, relative to the layouts directory
       # as the reader runs it. Rules that depend on the file system are in
-      # `layout_read?`. No rules recorded, or an error, counts as read.
+      # `LayoutReads.read?`. No rules recorded, or an error, counts as read.
       def layout_entry?(rules, relative)
         return true if rules.nil?
         return rules.any? { |part| layout_entry?(part, relative) } if rules.is_a?(Array)
@@ -440,28 +445,6 @@ module Jekyll
         included || !(filter.special?(relative) || filter.backup?(relative))
       rescue StandardError
         true
-      end
-
-      # Whether `LayoutReader` gets a layout from `relative` in `dir` now: no
-      # subdirectory it cannot list or `Dir["**/*.*"]` does not enter (a
-      # symlink), a file it can read, and in safe mode no link out of the
-      # source. No rules recorded counts as read.
-      def layout_read?(rules, dir, relative)
-        return true if rules.nil?
-        return rules.any? { |part| layout_read?(part, dir, relative) } if rules.is_a?(Array)
-        return false unless layout_entry?(rules, relative)
-
-        path = File.join(dir, relative)
-        return false unless File.file?(path) && File.readable?(path) && File.readable?(dir)
-        return false unless Pathname.new(relative).dirname.descend.all? { |sub| listed?(File.join(dir, sub)) }
-
-        !rules["safe"] || !File.symlink?(path) || File.realpath(path).start_with?(rules["source"])
-      rescue SystemCallError
-        false
-      end
-
-      def listed?(directory)
-        !File.symlink?(directory) && File.readable?(directory)
       end
 
       # An `exclude` or `include` pattern ending in `/` matches the entry (or
@@ -556,10 +539,10 @@ module Jekyll
       # Whether a watched path changed. The new state is recorded at once, so
       # a watch fires for one build even on a page that no longer renders.
       def settle_watch(entry)
+        fired = LayoutReads.settle(entry)
         watch = entry[WATCH]
-        return false unless watch.is_a?(Hash)
+        return fired unless watch.is_a?(Hash)
 
-        fired = false
         watch.each do |path, seen|
           now = state(path)
           next if now.eql?(seen)

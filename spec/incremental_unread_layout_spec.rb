@@ -39,6 +39,12 @@ RSpec.describe "Incremental includes over a layout Jekyll does not read" do
     File.mtime(page) != Time.at(1)
   end
 
+  def restrict(path, mode)
+    file = place(path)
+    File.chmod(mode, file)
+    skip "running with permission overrides" if File.readable?(file)
+  end
+
   def include_through(layout_file, name, options, drop: true)
     link("_includes/x.crv", layout_file)
     write("_store/body.crv", "body\n")
@@ -61,12 +67,12 @@ RSpec.describe "Incremental includes over a layout Jekyll does not read" do
     ],
     "unreadable" => [
       "_layouts/default.crv", "default", {},
-      -> { write("_layouts/default.crv", "<main>{{ content }}</main>\n") && File.chmod(0o000, place("_layouts/default.crv")) },
+      -> { write("_layouts/default.crv", "<main>{{ content }}</main>\n") && restrict("_layouts/default.crv", 0o000) },
       -> { File.chmod(0o644, place("_layouts/default.crv")) }
     ],
     "in an unreadable directory" => [
       "_layouts/parts/default.crv", "parts/default", {},
-      -> { write("_layouts/parts/default.crv", "<main>{{ content }}</main>\n") && File.chmod(0o311, place("_layouts/parts")) },
+      -> { write("_layouts/parts/default.crv", "<main>{{ content }}</main>\n") && restrict("_layouts/parts", 0o311) },
       -> { File.chmod(0o755, place("_layouts/parts")) }
     ],
     "a directory" => [
@@ -146,5 +152,75 @@ RSpec.describe "Incremental includes over a layout Jekyll does not read" do
     expect(watched?("_includes/x.crv")).to be(true)
     link("_includes/x.crv", "_store/body.crv")
     expect(rebuilt?({})).to be(true)
+  end
+
+  it "rebuilds a Markdown page depending on a page whose missing layout appears" do
+    Jekyll::Hooks.register :pages, :pre_render do |md|
+      next unless md.site.config["unread_consumer_spec"] && md.name == "zlist.md"
+
+      doc = md.site.collections["notes"].docs.first
+      md.site.regenerator.add_dependency(md.site.in_source_dir(md.path), doc.path)
+    end
+    write("zlist.md", "---\n---\nlist\n")
+    options = { "unread_consumer_spec" => true }
+    include_through("_layouts/default.crv", "default", options)
+    site(**options).process
+    list = File.join(@out, "zlist.html")
+    layouts = ["one", "two"].map do |body|
+      write("_store/#{body}.crv", "<main class=\"#{body}\">{{ content }}</main>\n")
+      File.utime(1_700_000_000, 1_700_000_000, place("_store/#{body}.crv"))
+      File.utime(1, 1, list)
+      link("_layouts/default.crv", "_store/#{body}.crv")
+      site(**options).process
+      File.mtime(list) != Time.at(1)
+    end
+    expect(layouts).to eq([true, true])
+    File.utime(1, 1, list)
+    site(**options).process
+    expect(File.mtime(list)).to eq(Time.at(1))
+  end
+
+  it "tells a layout Jekyll reads as empty from one it does not list" do
+    reads = Jekyll::Carve::LayoutReads
+    rules = Jekyll::Carve::IncludeEdges.layout_filter(site)
+    dir = File.join(File.dirname(place("_layouts/x")), "")
+    expect(reads.state(dir, "default", rules)).to eq([])
+    link("_layouts/default.crv", "_store/gone.crv")
+    dangling = reads.state(dir, "default", rules)
+    link("_layouts/default.crv", "_store/other.crv")
+    expect(reads.state(dir, "default", rules)).to eq(dangling)
+    expect(dangling).to eq([["default.crv", nil]])
+  end
+
+  it "keeps looking for a layout when safe mode changes between builds" do
+    include_through("_layouts/default.crv", "default", {})
+    records = lambda do
+      metadata = Marshal.load(File.binread(File.join(@source, ".jekyll-metadata")))
+      metadata.fetch(File.join(@source, "_notes/pg.crv")).fetch("carve_layout_reads").map { |_, name, rules, state| [name, rules["safe"], state] }
+    end
+    expect(records.call).to eq([["default", false, []]])
+    site("safe" => true).process
+    expect(records.call).to eq([["default", true, []]])
+  end
+
+  it "rebuilds each destination once a layout a hook's own reader misses appears" do
+    Jekyll::Hooks.register :documents, :pre_render do |doc|
+      next unless doc.site.config["unread_reader_spec"]
+
+      doc.site.config["layouts_dir"] = "_notes_layouts"
+      late = Jekyll::LayoutReader.new(doc.site).read["late"]
+      doc.site.layouts["late"] = late if late
+    end
+    options = { "unread_reader_spec" => true }
+    destinations = [@out, "#{@out}2"]
+    include_through("_notes_layouts/late.crv", "late", options, drop: false)
+    site(destinations.last, **options).process
+    write("_includes/frag.crv", "frag alone\n")
+    destinations.each { |dest| site(dest, **options).process }
+    write("_notes_layouts/late.crv", "<main>{{ content }}</main>\n")
+    destinations.each do |dest|
+      site(dest, **options).process
+      expect(File.read(File.join(dest, "notes/pg.html"))).to match(/<main>.*frag alone/m)
+    end
   end
 end
