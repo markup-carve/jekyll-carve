@@ -71,13 +71,31 @@ RSpec.describe "Carve excerpts in a site build" do
       expect(output("sub/list.html")).to include("post fragment").and include("sub fragment")
     end
 
-    it "rebuild the page showing the excerpt when the fragment changes" do
+    it "rebuild every page showing the excerpt when the fragment changes" do
       write("_posts/frag.crv", "first text\n")
+      write("second.html", "---\n---\n{{ site.posts.first.excerpt }}")
       post("{{ frag.crv }}\n\nMore.\n")
       build(carve, "incremental" => true)
       write("_posts/frag.crv", "second text\n")
       build(carve, "incremental" => true)
+      expect([output("index.html"), output("second.html")]).to all(include("second text"))
+    end
+
+    it "rebuild a page showing an excerpt that shows another one" do
+      write("_posts/frag.crv", "first text\n")
+      post("{{ frag.crv }}\n\nMore.\n")
+      write("_posts/2026-01-02-outer.crv", "---\n---\n{{ site.posts.last.excerpt | strip_html }}\n\nMore.\n")
+      build(carve, "incremental" => true)
+      expect(output("index.html")).to include("first text")
+      write("_posts/frag.crv", "second text\n")
+      build(carve, "incremental" => true)
       expect(output("index.html")).to include("second text")
+    end
+
+    it "report a directive that is one only in the excerpt" do
+      post("{{ nope.crv }}<!--more-->other\n")
+      build(carve, "excerpt_separator" => "<!--more-->")
+      expect(warnings.grep(/include-not-found/)).to match([a_string_including("_posts/2026-01-01-post.crv")])
     end
   end
 

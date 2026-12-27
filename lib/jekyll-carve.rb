@@ -64,8 +64,8 @@ module Jekyll
       def convert(content)
         require_carve_02!
         document = Rendering.current
-        excerpt = document.is_a?(Jekyll::Excerpt)
-        document = document.doc if excerpt
+        excerpt = document if document.is_a?(Jekyll::Excerpt)
+        document = excerpt.doc if excerpt
         root = include_root
         include_page = !(root.nil? || source_path(document).nil?)
         @logged_includes = Set.new
@@ -132,6 +132,7 @@ module Jekyll
       def reset_lint
         @lint_findings = 0
         @lint_settings = nil
+        @include_sources = nil
       end
 
       # The metadata key whose edges are settled before this document renders
@@ -390,7 +391,7 @@ module Jekyll
         shift.zero? ? {} : { heading_shift: shift }
       end
 
-      def render(content, document, root, excerpt: false)
+      def render(content, document, root, excerpt: nil)
         extensions = engine_extensions
         shift = shift_option
         symbols = carve_symbols
@@ -425,10 +426,13 @@ module Jekyll
           raise ArgumentError,
                 "carve.include_root: #{document.relative_path || document.path}: #{e.message}"
         end
-        log_includes(result, document) unless excerpt
-        # The page showing an excerpt is the one an include edit makes stale.
-        reader = excerpt ? Rendering.excerpt_reader : document
-        register_includes(result, reader, root) if reader
+        log_includes(result, document, excerpt)
+        if excerpt
+          read = result.slice(:dependencies)
+          excerpt.carve_inputs << ->(reader) { register_includes(read, reader, root) }
+        else
+          register_includes(result, document, root)
+        end
         result[:value]
       end
 
@@ -510,20 +514,26 @@ module Jekyll
       # Surface what expansion degraded.
       #
       # Carve 0.2 names the cause in the code (C2-N-061), so a missing file
-      # and a containment refusal are told apart by the warning itself.
-      def log_includes(result, document)
+      # and a containment refusal are told apart by the warning itself. A warning
+      # an excerpt shares with its document is logged for the first of the two.
+      def log_includes(result, document, excerpt)
         page = document.relative_path || document.path
+        sources = @include_sources ||= {}
         Array(result[:warnings]).each do |warning|
           next unless warning[:code].to_s.start_with?("include-") && warning[:channel] == "parse"
           next if lint_mode && lint_rule_off?(warning[:code])
 
           @logged_includes << include_key(warning)
+          source = excerpt ? :excerpt : :document
+          first = sources[[page, *include_key(warning)]] ||= source
+          next unless first == source
+
           origin = warning[:file]
           where = origin && origin != page ? "#{page} (#{origin})" : page
           Jekyll.logger.warn "Carve:", "#{where}: #{warning[:code]}: #{warning[:message]}"
         end
         suppressed = result[:suppressedWarnings].to_i
-        if suppressed.positive?
+        if suppressed.positive? && !excerpt
           Jekyll.logger.warn "Carve:",
                              "#{page}: #{suppressed} further include warnings suppressed"
         end
@@ -767,7 +777,6 @@ module Jekyll
     # the page that shows it, so `scoped` sets it and restores that page.
     module Rendering
       KEY = :jekyll_carve_document
-      READER = :jekyll_carve_excerpt_reader
 
       module_function
 
@@ -783,23 +792,31 @@ module Jekyll
         Thread.current[KEY] = nil
       end
 
-      # The page or document whose render asked for the current excerpt.
-      def excerpt_reader
-        Thread.current[READER]
-      end
-
       # Run one render, then restore the previous document even on an error.
       def scoped(document)
         previous = current
-        reader = excerpt_reader
-        if document.is_a?(Jekyll::Excerpt)
-          Thread.current[READER] = previous unless previous.is_a?(Jekyll::Excerpt)
-          with(document)
-        end
+        with(document) if document.is_a?(Jekyll::Excerpt)
         yield
       ensure
         Thread.current[KEY] = previous
-        Thread.current[READER] = reader
+      end
+    end
+
+    # Jekyll renders an excerpt once and hands the result to every page showing
+    # it, so what it read is registered with each of those pages here.
+    module ExcerptInputs
+      def output
+        html = super
+        case (reader = Rendering.current)
+        when nil, self then nil
+        when Jekyll::Excerpt then reader.carve_inputs.concat(carve_inputs - reader.carve_inputs)
+        else carve_inputs.each { |register| register.call(reader) }
+        end
+        html
+      end
+
+      def carve_inputs
+        @carve_inputs ||= []
       end
     end
 
@@ -812,6 +829,7 @@ module Jekyll
 end
 
 Jekyll::Renderer.prepend(Jekyll::Carve::RenderScope)
+Jekyll::Excerpt.prepend(Jekyll::Carve::ExcerptInputs)
 
 Jekyll::Hooks.register %i[pages documents], :pre_render do |document|
   Jekyll::Carve::Rendering.with(document)
