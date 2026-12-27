@@ -515,6 +515,8 @@ module Jekyll
       # dependency walk that reaches it; one that was deleted and re-created
       # would otherwise keep its old mtime and rebuild its user once more.
       def refresh(regenerator, target)
+        return unless regenerator.carve_recorded.add?(target)
+
         entry = regenerator.metadata[target]
         regenerator.add(target) if entry && entry["deps"].empty? && stale?(target, entry)
       end
@@ -611,6 +613,7 @@ module Jekyll
       # Jekyll replaces a source entry on an edit. Other destinations still
       # need the inputs of their last render, even across that replacement.
       def add(path)
+        carve_recorded << path
         retained = metadata[path]&.slice(IncludeEdges::OUTPUTS, "carve_suppliers", "carve_unwritten")
         super.tap { metadata[path].merge!(retained) if retained }
       end
@@ -663,6 +666,7 @@ module Jekyll
       def clear_cache
         @carve_forgotten = nil
         @carve_reports = nil
+        @carve_recorded = nil
         super
       end
 
@@ -677,6 +681,19 @@ module Jekyll
         site.carve_dependency(path, dependency) unless disabled?
         IncludeEdges.refresh(self, dependency) unless disabled?
         super
+      end
+
+      # Record a file as an excerpt reads it, before a page shows that excerpt.
+      def carve_read(path)
+        return if disabled?
+
+        metadata.key?(path) ? IncludeEdges.refresh(self, path) : add(path)
+      end
+
+      # Files recorded during this build. The first state stays: a later reader
+      # may see an edit, but the pages rendered before it did not.
+      def carve_recorded
+        @carve_recorded ||= Set.new
       end
 
       private

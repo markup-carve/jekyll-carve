@@ -211,6 +211,9 @@ the directive is left as written. The code names the cause: `include-not-found`,
 Under `jekyll serve`, a page is rebuilt when a target it read changes, because
 every resolved target is registered with Jekyll's regeneration path.
 
+An excerpt (`{{ post.excerpt }}`) resolves its paths against the post it comes
+from, wherever it is shown, and its include warnings are reported with the post.
+
 A conversion with no page behind it - the converter called directly on a String -
 leaves the directive literal, since there is no file for a relative path to
 resolve against.
@@ -248,7 +251,8 @@ carve:
 ```
 
 Every page is linted and reported first, then `jekyll build` stops with an
-error before writing the site.
+error before writing the site. An excerpt is not linted on its own: the complete
+post is linted once.
 
 The 0.2 linter reads no extensions (C2-W-109), so `carve.extensions` does not
 change what it reports. With `carve.includes` on it also lints each included Carve file, and a finding there
