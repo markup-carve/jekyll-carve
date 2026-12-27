@@ -82,12 +82,14 @@ RSpec.describe "Carve excerpts in a site build" do
     end
 
     context "with a fragment edited during a build" do
-      # Edit the fragment once, just before a page registers an excerpt it shows.
-      def edit_before(registration, jekyll = site(@out, "carve" => carve))
-        count = 0
-        allow(jekyll.regenerator).to receive(:carve_cached).and_wrap_original do |original, &block|
-          write("_posts/frag.crv", "second text\n") if (count += 1) == registration
-          original.call(&block)
+      # Edit the fragment once, just before the page registers what it read.
+      def edit_before(page)
+        jekyll = site(@out, "carve" => carve)
+        edited = false
+        allow(jekyll.regenerator).to receive(:add_dependency).and_wrap_original do |original, path, *rest|
+          write("_posts/frag.crv", "second text\n") if path.end_with?(page) && !edited
+          edited ||= path.end_with?(page)
+          original.call(path, *rest)
         end
         jekyll
       end
@@ -99,13 +101,13 @@ RSpec.describe "Carve excerpts in a site build" do
       end
 
       it "rebuild every page showing the excerpt" do
-        edit_before(2).process
+        edit_before("second.html").process
         build(carve, "incremental" => true)
         expect([output("index.html"), output("second.html")]).to all(include("second text"))
       end
 
       it "rebuild the pages when a plugin rendered the excerpt before" do
-        jekyll = edit_before(1)
+        jekyll = edit_before("index.html")
         allow(jekyll).to receive(:render).and_wrap_original do |original|
           jekyll.posts.docs.first.data["excerpt"].output
           original.call
@@ -117,10 +119,24 @@ RSpec.describe "Carve excerpts in a site build" do
 
       it "rebuild the pages when another excerpt shows the excerpt" do
         write("_posts/2026-01-02-outer.crv", "---\n---\n{{ site.posts.last.excerpt | strip_html }}\n\nMore.\n")
-        edit_before(2).process
+        edit_before("second.html").process
         build(carve, "incremental" => true)
         expect([output("index.html"), output("second.html")]).to all(include("second text"))
       end
+    end
+
+    it "rebuild the page when a plugin renders another excerpt after an edit" do
+      write("_posts/frag.crv", "first text\n")
+      %w[2026-01-01-post 2026-01-02-new].each { |name| write("_posts/#{name}.crv", "---\n---\n{{ '{{' }} frag.crv }}\n\nMore.\n") }
+      jekyll = site(@out, "carve" => carve)
+      allow(jekyll).to receive(:render).and_wrap_original do |original|
+        original.call
+        write("_posts/frag.crv", "second text\n")
+        jekyll.posts.docs.first.data["excerpt"].output
+      end
+      jekyll.process
+      build(carve, "incremental" => true)
+      expect(output("index.html")).to include("second text")
     end
 
     context "with fragments only the excerpt names" do

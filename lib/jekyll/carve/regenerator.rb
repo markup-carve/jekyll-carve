@@ -515,6 +515,8 @@ module Jekyll
       # dependency walk that reaches it; one that was deleted and re-created
       # would otherwise keep its old mtime and rebuild its user once more.
       def refresh(regenerator, target)
+        return if regenerator.carve_added.include?(target)
+
         entry = regenerator.metadata[target]
         regenerator.add(target) if entry && entry["deps"].empty? && stale?(target, entry)
       end
@@ -611,6 +613,7 @@ module Jekyll
       # Jekyll replaces a source entry on an edit. Other destinations still
       # need the inputs of their last render, even across that replacement.
       def add(path)
+        carve_added << path
         retained = metadata[path]&.slice(IncludeEdges::OUTPUTS, "carve_suppliers", "carve_unwritten")
         super.tap { metadata[path].merge!(retained) if retained }
       end
@@ -663,6 +666,7 @@ module Jekyll
       def clear_cache
         @carve_forgotten = nil
         @carve_reports = nil
+        @carve_added = nil
         super
       end
 
@@ -675,7 +679,7 @@ module Jekyll
         path = String.new(path) if path.is_a?(String) && !path.instance_of?(String)
         dependency = String.new(dependency) if dependency.is_a?(String) && !dependency.instance_of?(String)
         site.carve_dependency(path, dependency) unless disabled?
-        IncludeEdges.refresh(self, dependency) unless disabled? || @carve_cached
+        IncludeEdges.refresh(self, dependency) unless disabled?
         super
       end
 
@@ -686,14 +690,10 @@ module Jekyll
         metadata.key?(path) ? IncludeEdges.refresh(self, path) : add(path)
       end
 
-      # Register files `carve_read` recorded. Their recorded mtimes stay, so an
-      # edit since then counts as a change.
-      def carve_cached
-        before = @carve_cached
-        @carve_cached = true
-        yield
-      ensure
-        @carve_cached = before
+      # Files recorded during this build. The first state stays: a later reader
+      # may see an edit, but the pages rendered before it did not.
+      def carve_added
+        @carve_added ||= Set.new
       end
 
       private

@@ -816,7 +816,7 @@ module Jekyll
         when nil, self then nil
         when Jekyll::Excerpt then reader.carve_inputs.concat(carve_inputs - reader.carve_inputs)
         else
-          site.regenerator.carve_cached { carve_inputs.each { |register| register.call(reader) } }
+          carve_inputs.each { |register| register.call(reader) }
         end
         html
       end
