@@ -145,11 +145,12 @@ module Jekyll
       include Jekyll::Carve::ConverterReports
 
       # The effective settings behind every rendered page, for the incremental
-      # build to compare, or nil when one is invalid. The symbol map counts
-      # as read for this build, so an edit during it shows up in the next one.
+      # build to compare, or nil when one is invalid. Symbol files count by
+      # content, read apart from `carve_symbols`: a hook may still set the map.
       def settings_fingerprint
         lint = lint_mode
-        settings = [engine_extensions, heading_shift, raw_html?, symbol_sources, carve_symbols, include_root,
+        symbols = symbol_sources.map { |source| source.is_a?(String) ? [source, load_symbol_file(source)] : source }
+        settings = [engine_extensions, heading_shift, raw_html?, symbols, include_root,
                     lint, lint && lint_rules&.sort, lint && lint_platforms]
         Digest::SHA256.hexdigest(settings.inspect)
       rescue ArgumentError

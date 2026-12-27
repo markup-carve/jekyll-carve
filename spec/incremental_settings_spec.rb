@@ -136,6 +136,27 @@ RSpec.describe "Incremental builds after a Carve setting changes" do
       expect(skips?(carve)).to be(true)
     end
 
+    it "renders again after an edit to an entry a later source overrides" do
+      write("page.crv", "---\n---\n:smile: {{ site.data.symbols.smile }}\n")
+      both = { "symbols" => ["_data/symbols.json", { "smile" => "OVERRIDE" }] }
+      build(both)
+      write("_data/symbols.json", '{ "smile": "SECOND" }')
+      build(both)
+      expect(output("page.html")).to include("OVERRIDE SECOND")
+    end
+
+    it "renders with the map a hook sets before the first page" do
+      jekyll = site(@out, "carve" => carve)
+      jekyll.process
+      write("page.crv", "---\n---\n:smile: again\n")
+      jekyll = site(@out, "carve" => carve)
+      Jekyll::Hooks.register :pages, :pre_render do |page|
+        page.site.config["carve"]["symbols"] = { "smile" => "HOOK" } if page.site.equal?(jekyll)
+      end
+      jekyll.process
+      expect(output("page.html")).to include("HOOK again")
+    end
+
     it "skips unchanged pages after two files changed at once" do
       both = { "symbols" => ["_data/symbols.json", "_data/more.json"] }
       %w[FIRST SECOND].each do |value|
