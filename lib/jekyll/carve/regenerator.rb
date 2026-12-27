@@ -675,8 +675,18 @@ module Jekyll
         path = String.new(path) if path.is_a?(String) && !path.instance_of?(String)
         dependency = String.new(dependency) if dependency.is_a?(String) && !dependency.instance_of?(String)
         site.carve_dependency(path, dependency) unless disabled?
-        IncludeEdges.refresh(self, dependency) unless disabled?
+        IncludeEdges.refresh(self, dependency) unless disabled? || @carve_cached
         super
+      end
+
+      # Register files read for HTML rendered earlier in this build. Their
+      # recorded mtimes stay, so an edit made since then counts as a change.
+      def carve_cached(cached)
+        before = @carve_cached
+        @carve_cached = cached
+        yield
+      ensure
+        @carve_cached = before
       end
 
       private

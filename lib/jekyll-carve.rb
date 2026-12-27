@@ -525,7 +525,7 @@ module Jekyll
 
           @logged_includes << include_key(warning)
           source = excerpt ? :excerpt : :document
-          first = sources[[page, *include_key(warning)]] ||= source
+          first = sources[[page, *include_key(warning), warning[:message]]] ||= source
           next unless first == source
 
           origin = warning[:file]
@@ -806,11 +806,13 @@ module Jekyll
     # it, so what it read is registered with each of those pages here.
     module ExcerptInputs
       def output
+        cached = !@output.nil?
         html = super
         case (reader = Rendering.current)
         when nil, self then nil
         when Jekyll::Excerpt then reader.carve_inputs.concat(carve_inputs - reader.carve_inputs)
-        else carve_inputs.each { |register| register.call(reader) }
+        else
+          site.regenerator.carve_cached(cached) { carve_inputs.each { |register| register.call(reader) } }
         end
         html
       end

@@ -81,6 +81,27 @@ RSpec.describe "Carve excerpts in a site build" do
       expect([output("index.html"), output("second.html")]).to all(include("second text"))
     end
 
+    it "rebuild every page showing the excerpt after an edit made between them" do
+      write("_posts/frag.crv", "first text\n")
+      write("second.html", "---\n---\n{{ site.posts.first.excerpt }}")
+      post("{{ frag.crv }}\n\nMore.\n")
+      jekyll = site(@out, "carve" => carve)
+      allow(jekyll.regenerator).to receive(:carve_cached).and_wrap_original do |original, cached, &block|
+        write("_posts/frag.crv", "second text\n") if cached
+        original.call(cached, &block)
+      end
+      jekyll.process
+      build(carve, "incremental" => true)
+      expect([output("index.html"), output("second.html")]).to all(include("second text"))
+    end
+
+    it "report a missing file the excerpt names differently" do
+      write("_posts/2026-01-01-post.crv",
+            "---\n---\n{% assign part = page.id | split: '#' | last %}{{ '{{' }} no-{{ part | slugify }}.crv }}\n\nMore.\n")
+      build(carve)
+      expect(warnings.grep(/include-not-found/).size).to eq(2)
+    end
+
     it "rebuild a page showing an excerpt that shows another one" do
       write("_posts/frag.crv", "first text\n")
       post("{{ frag.crv }}\n\nMore.\n")
