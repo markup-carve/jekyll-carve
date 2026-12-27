@@ -806,13 +806,13 @@ module Jekyll
     # it, so what it read is registered with each of those pages here.
     module ExcerptInputs
       def output
-        cached = !@output.nil?
         html = super
         case (reader = Rendering.current)
         when nil, self then nil
         when Jekyll::Excerpt then reader.carve_inputs.concat(carve_inputs - reader.carve_inputs)
         else
-          site.regenerator.carve_cached(cached) { carve_inputs.each { |register| register.call(reader) } }
+          site.regenerator.carve_cached(@carve_registered == true) { carve_inputs.each { |register| register.call(reader) } }
+          @carve_registered = true
         end
         html
       end

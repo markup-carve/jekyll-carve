@@ -679,8 +679,8 @@ module Jekyll
         super
       end
 
-      # Register files read for HTML rendered earlier in this build. Their
-      # recorded mtimes stay, so an edit made since then counts as a change.
+      # Register files another page of this build already registered for the same
+      # HTML. Their recorded mtimes stay, so an edit since then counts as a change.
       def carve_cached(cached)
         before = @carve_cached
         @carve_cached = cached

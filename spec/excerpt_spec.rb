@@ -95,6 +95,24 @@ RSpec.describe "Carve excerpts in a site build" do
       expect([output("index.html"), output("second.html")]).to all(include("second text"))
     end
 
+    it "refresh the fragments for the first page only, also when a plugin rendered the excerpt before" do
+      write("_posts/frag.crv", "text\n")
+      write("second.html", "---\n---\n{{ site.posts.first.excerpt }}")
+      post("{{ frag.crv }}\n\nMore.\n")
+      jekyll = site(@out, "carve" => carve)
+      allow(jekyll).to receive(:render).and_wrap_original do |original|
+        jekyll.posts.docs.first.data["excerpt"].output
+        original.call
+      end
+      cached = []
+      allow(jekyll.regenerator).to receive(:carve_cached).and_wrap_original do |original, value, &block|
+        cached << value
+        original.call(value, &block)
+      end
+      jekyll.process
+      expect(cached).to eq([false, true])
+    end
+
     it "report a missing file the excerpt names differently" do
       write("_posts/2026-01-01-post.crv",
             "---\n---\n{% assign part = page.id | split: '#' | last %}{{ '{{' }} no-{{ part | slugify }}.crv }}\n\nMore.\n")
