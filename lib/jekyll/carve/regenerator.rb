@@ -679,11 +679,18 @@ module Jekyll
         super
       end
 
-      # Register files another page of this build already registered for the same
-      # HTML. Their recorded mtimes stay, so an edit since then counts as a change.
-      def carve_cached(cached)
+      # Record a file as an excerpt reads it, before a page shows that excerpt.
+      def carve_read(path)
+        return if disabled?
+
+        metadata.key?(path) ? IncludeEdges.refresh(self, path) : add(path)
+      end
+
+      # Register files `carve_read` recorded. Their recorded mtimes stay, so an
+      # edit since then counts as a change.
+      def carve_cached
         before = @carve_cached
-        @carve_cached = cached
+        @carve_cached = true
         yield
       ensure
         @carve_cached = before

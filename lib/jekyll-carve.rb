@@ -429,6 +429,11 @@ module Jekyll
         log_includes(result, document, excerpt)
         if excerpt
           read = result.slice(:dependencies)
+          Array(read[:dependencies]).each do |dependency|
+            next unless dependency[:read] && dependency[:file]
+
+            excerpt.site.regenerator.carve_read(File.join(root, dependency[:file].to_s))
+          end
           excerpt.carve_inputs << ->(reader) { register_includes(read, reader, root) }
         else
           register_includes(result, document, root)
@@ -811,8 +816,7 @@ module Jekyll
         when nil, self then nil
         when Jekyll::Excerpt then reader.carve_inputs.concat(carve_inputs - reader.carve_inputs)
         else
-          site.regenerator.carve_cached(@carve_registered == true) { carve_inputs.each { |register| register.call(reader) } }
-          @carve_registered = true
+          site.regenerator.carve_cached { carve_inputs.each { |register| register.call(reader) } }
         end
         html
       end

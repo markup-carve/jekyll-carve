@@ -81,36 +81,81 @@ RSpec.describe "Carve excerpts in a site build" do
       expect([output("index.html"), output("second.html")]).to all(include("second text"))
     end
 
-    it "rebuild every page showing the excerpt after an edit made between them" do
-      write("_posts/frag.crv", "first text\n")
-      write("second.html", "---\n---\n{{ site.posts.first.excerpt }}")
-      post("{{ frag.crv }}\n\nMore.\n")
-      jekyll = site(@out, "carve" => carve)
-      allow(jekyll.regenerator).to receive(:carve_cached).and_wrap_original do |original, cached, &block|
-        write("_posts/frag.crv", "second text\n") if cached
-        original.call(cached, &block)
+    context "with a fragment edited during a build" do
+      # Edit the fragment once, just before a page registers an excerpt it shows.
+      def edit_before(registration, jekyll = site(@out, "carve" => carve))
+        count = 0
+        allow(jekyll.regenerator).to receive(:carve_cached).and_wrap_original do |original, &block|
+          write("_posts/frag.crv", "second text\n") if (count += 1) == registration
+          original.call(&block)
+        end
+        jekyll
       end
-      jekyll.process
-      build(carve, "incremental" => true)
-      expect([output("index.html"), output("second.html")]).to all(include("second text"))
+
+      before do
+        write("_posts/frag.crv", "first text\n")
+        write("second.html", "---\n---\n{{ site.posts.last.excerpt }}")
+        post("{{ frag.crv }}\n\nMore.\n")
+      end
+
+      it "rebuild every page showing the excerpt" do
+        edit_before(2).process
+        build(carve, "incremental" => true)
+        expect([output("index.html"), output("second.html")]).to all(include("second text"))
+      end
+
+      it "rebuild the pages when a plugin rendered the excerpt before" do
+        jekyll = edit_before(1)
+        allow(jekyll).to receive(:render).and_wrap_original do |original|
+          jekyll.posts.docs.first.data["excerpt"].output
+          original.call
+        end
+        jekyll.process
+        build(carve, "incremental" => true)
+        expect([output("index.html"), output("second.html")]).to all(include("second text"))
+      end
+
+      it "rebuild the pages when another excerpt shows the excerpt" do
+        write("_posts/2026-01-02-outer.crv", "---\n---\n{{ site.posts.last.excerpt | strip_html }}\n\nMore.\n")
+        edit_before(2).process
+        build(carve, "incremental" => true)
+        expect([output("index.html"), output("second.html")]).to all(include("second text"))
+      end
     end
 
-    it "refresh the fragments for the first page only, also when a plugin rendered the excerpt before" do
-      write("_posts/frag.crv", "text\n")
-      write("second.html", "---\n---\n{{ site.posts.first.excerpt }}")
-      post("{{ frag.crv }}\n\nMore.\n")
-      jekyll = site(@out, "carve" => carve)
-      allow(jekyll).to receive(:render).and_wrap_original do |original|
-        jekyll.posts.docs.first.data["excerpt"].output
-        original.call
+    context "with fragments only the excerpt names" do
+      let(:fragments) { %w[a b].map { |name| File.join(@source, "_posts/#{name}.crv") } }
+
+      before do
+        write("_posts/2026-01-01-post.crv",
+              "---\n---\n{% if page.id contains '#excerpt' %}{{ '{{' }} a.crv }}\n\n{{ '{{' }} b.crv }}{% endif %}\n<!--more-->\n")
       end
-      cached = []
-      allow(jekyll.regenerator).to receive(:carve_cached).and_wrap_original do |original, value, &block|
-        cached << value
-        original.call(value, &block)
+
+      # Render the excerpt before any page, as a plugin can, then call the block.
+      def build_early(text)
+        %w[a b].each { |name| write("_posts/#{name}.crv", "#{text}\n") }
+        jekyll = site(@out, "carve" => carve, "excerpt_separator" => "<!--more-->")
+        allow(jekyll).to receive(:render).and_wrap_original do |original|
+          jekyll.posts.docs.last.data["excerpt"].output
+          yield if block_given?
+          original.call
+        end
+        jekyll.process
+        fragments.map { |path| jekyll.regenerator.metadata.dig(path, "mtime") }
       end
-      jekyll.process
-      expect(cached).to eq([false, true])
+
+      it "record every changed fragment" do
+        build_early("first text")
+        expect(build_early("second text")).to eq(fragments.map { |path| File.mtime(path) })
+        expect(output("index.html")).to include("second text")
+      end
+
+      it "rebuild the page after an edit made before it is shown" do
+        build_early("first text") { write("_posts/b.crv", "third text\n") }
+        expect(output("index.html")).to include("first text")
+        site(@out, "carve" => carve, "excerpt_separator" => "<!--more-->").process
+        expect(output("index.html")).to include("third text")
+      end
     end
 
     it "report a missing file the excerpt names differently" do
