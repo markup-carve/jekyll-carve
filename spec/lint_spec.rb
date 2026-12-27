@@ -52,6 +52,12 @@ RSpec.describe "carve.lint" do
     ])
   end
 
+  it "locates findings on any line, counting characters" do
+    render("page.crv", "---\n---\n", "[a](#nope)\n\nÄé [b](#nope) [c](#nope)\n\n\n[d](#nope)")
+    expect(warnings.map { |warning| warning[/page\.crv:\d+:\d+/] })
+      .to eq(%w[page.crv:3:1 page.crv:5:4 page.crv:5:15 page.crv:8:1])
+  end
+
   it "still renders the page" do
     html = render("page.crv", "---\n---\n", "[x](#nope)\n")
     expect(html).to include("<a")
@@ -165,6 +171,14 @@ RSpec.describe "carve.lint" do
       write("part.crv", "é [b](#gone)\n")
       render("index.crv", "---\n---\n", "{{ part.crv }}\n")
       expect(warnings).to include(a_string_starting_with("Carve lint: index.crv (part.crv:1:3): broken-fragment-link"))
+    end
+
+    it "reads an included file once for all its findings" do
+      path = write("part.crv", "[a](#gone)\n\n[b](#gone)\n\n[c](#gone)\n")
+      expect(File).to receive(:read).with(path, encoding: "utf-8").once.and_call_original
+      allow(File).to receive(:read).and_call_original
+      render("index.crv", "---\n---\n", "{{ part.crv }}\n")
+      expect(warnings.grep(/part\.crv:\d+:1/).size).to eq(3)
     end
 
     it "does not log an include warning twice" do

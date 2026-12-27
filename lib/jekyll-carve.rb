@@ -446,13 +446,15 @@ module Jekyll
         findings = reported.reject { |finding| lint_rule_off?(finding[:code]) }
         offset = front_matter_lines(document)
         own = root && Pathname.new(source_path(document)).relative_path_from(Pathname.new(root)).to_s
+        lines = Hash.new do |cache, origin|
+          cache[origin] = LineIndex.new(origin ? File.read(File.join(root, origin), encoding: "utf-8") : content)
+        end
         findings.each do |finding|
           next if root && @logged_includes.include?(include_key(finding))
 
           origin = finding[:file]
           origin = nil if origin == own
-          text = origin ? File.read(File.join(root, origin), encoding: "utf-8") : content
-          line, column = position(text, finding.dig(:range, :startOffset).to_i)
+          line, column = lines[origin].position(finding.dig(:range, :startOffset).to_i)
           where = if origin
                     "#{page} (#{origin}:#{line}:#{column})"
                   else
@@ -487,12 +489,6 @@ module Jekyll
       # failures do, the notices about an included file that did expand do not.
       def capped_include?(code)
         code.start_with?("include-") && !UNCAPPED_INCLUDE_NOTICES.include?(code)
-      end
-
-      # A 1-based line and character column for a UTF-8 byte offset in text.
-      def position(text, offset)
-        before = text.b[0, [offset, 0].max].force_encoding("utf-8").scrub("")
-        [before.count("\n") + 1, before.length - (before.rindex("\n") || -1)]
       end
 
       # Lines of YAML front matter above the body, so a finding names the line
@@ -728,6 +724,26 @@ module Jekyll
 
           out[name.to_s] = value
         end
+      end
+    end
+
+    # Where each line of a text starts, so that locating a finding reads one
+    # line and not everything above it.
+    class LineIndex
+      def initialize(text)
+        @bytes = text.b
+        @starts = [0]
+        while (newline = @bytes.index("\n", @starts.last))
+          @starts << (newline + 1)
+        end
+      end
+
+      # A 1-based line and character column for a UTF-8 byte offset.
+      def position(offset)
+        offset = offset.clamp(0, @bytes.bytesize)
+        line = @starts.bsearch_index { |start| start > offset } || @starts.size
+        start = @starts[line - 1]
+        [line, @bytes[start...offset].force_encoding("utf-8").scrub("").length + 1]
       end
     end
 
