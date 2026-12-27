@@ -127,6 +127,21 @@ RSpec.describe "Carve includes" do
         .to raise_error(ArgumentError, /absolute/)
     end
 
+    it "is not blamed for an unknown extension" do
+      config["carve"]["extensions"] = ["badname"]
+      expect { render("index.crv", "x\n") }.to raise_error(ArgumentError, /\Aoption extensions: badname/)
+    end
+
+    it "is not blamed for a missing symbol file" do
+      config["carve"]["symbols"] = "bad.json"
+      expect { render("index.crv", "x\n") }.to raise_error(ArgumentError, /\Acarve\.symbols: no such file/)
+    end
+
+    it "is named when it cannot be read" do
+      config["carve"]["include_root"] = File.join(root, "site", "index.crv")
+      expect { render("index.crv", "x\n") }.to raise_error(ArgumentError, /\Acarve\.include_root: /)
+    end
+
     it "widens containment when a root above the source is named" do
       config["carve"]["include_root"] = root
       expect(render("index.crv", "{{ ../outside/secret.crv }}\n"))

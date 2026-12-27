@@ -358,9 +358,6 @@ module Jekyll
       # Carve 0.2 replaced this extension with the render option `headingShift`.
       REMOVED_HEADING_SHIFT = %w[heading-level-shift carve.headingLevelShift].freeze
 
-      # Standard extensions without a standard renderer in the engine.
-      NO_STANDARD_RENDERER = %w[carve.cite].freeze
-
       # The 0.2 standard extension names for `carve.extensions`, or nil when the
       # site configured none. 0.1 names are accepted in either spelling.
       def engine_extensions
@@ -376,11 +373,13 @@ module Jekyll
         names.empty? ? nil : names
       end
 
-      # The standard renderer for each enabled extension that has one.
+      # The standard renderer for each enabled extension. The one of
+      # `carve.references` claims `:cite` too, and the engine refuses two claims.
       def engine_renderers(names)
         return nil if names.nil?
 
-        names.reject { |name| NO_STANDARD_RENDERER.include?(name) }.to_h { |name| [name, "standard"] }
+        names -= ["carve.cite"] if names.include?("carve.references")
+        names.to_h { |name| [name, "standard"] }
       end
 
       def shift_option
@@ -391,11 +390,12 @@ module Jekyll
       def render(content, document, root)
         extensions = engine_extensions
         shift = shift_option
+        symbols = carve_symbols
         if root.nil?
           return ::Carve.to_html(content,
                                  extensions: extensions,
                                  renderers: engine_renderers(extensions),
-                                 symbols: carve_symbols,
+                                 symbols: symbols,
                                  raw_html: raw_html?,
                                  **shift)
         end
@@ -410,10 +410,13 @@ module Jekyll
                                                  source_path: source_path(document),
                                                  extensions: extensions,
                                                  renderers: engine_renderers(extensions),
-                                                 symbols: carve_symbols,
+                                                 symbols: symbols,
                                                  raw_html: raw_html?,
                                                  **shift)
         rescue ArgumentError => e
+          # An error naming another option is not about the root.
+          raise if e.message.match?(/\Aoption (?!includes:)/)
+
           # A relative root, or a page outside it. Both are decided by the
           # engine; what this adds is the key and the page to look at.
           raise ArgumentError,

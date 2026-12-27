@@ -50,7 +50,8 @@ A 0.1 name is read as its 0.2 counterpart, in either spelling (`math_block` or
 `math-block`): `details`, `spoiler`, `tabs`, `code-group`, `code-callouts`,
 `list-table`, `math-block`, `fenced-render` (`carve.fencedRender.mermaid`),
 `fenced-render-<word>` (graphviz also claims `dot`, plantuml also `puml`), `semantic-span`, `smart-quotes`, `color-swatch`,
-`wikilinks` (`carve.wiki`), `citations` (`carve.references`), `glossary`,
+`wikilinks` (`carve.wiki`), `citations` (`carve.references`, which also renders
+`:cite[key]`), `glossary`,
 `index`, `img-fence`, `tab-normalize`, and the navigation extensions
 `heading-permalinks`, `heading-numbers`, `heading-reference`,
 `table-of-contents` (`carve.toc`, a table at the top of
@@ -61,6 +62,25 @@ The 0.2 Ruby binding enables an extension by name only, so `carve.extensions`
 takes names, not options. In an included file, an extension claims its
 construct only when the including page uses it too
 ([carve-rs#4481](https://github.com/markup-carve/carve-rs/issues/4481)).
+
+### Snippets and Liquid
+
+Jekyll runs Liquid over a page before Carve sees it, and Liquid reads a snippet
+use such as `{{ $v }}` as an empty output tag. Set `render_with_liquid: false` in
+the front matter of a page that uses snippets:
+
+```text
+---
+render_with_liquid: false
+---
+{$v}: hello
+
+A {{ $v }}.
+```
+
+```html
+<p>A hello.</p>
+```
 
 ### `carve.heading_shift`
 
