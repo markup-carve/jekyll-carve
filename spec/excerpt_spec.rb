@@ -106,6 +106,15 @@ RSpec.describe "Carve excerpts in a site build" do
         expect([output("index.html"), output("second.html")]).to all(include("second text"))
       end
 
+      it "rebuild a page that alone was rendered again" do
+        build(carve, "incremental" => true)
+        write("index.html", "---\n---\nNew. {{ site.posts.first.excerpt }}")
+        edit_before("index.html").process
+        expect(output("index.html")).to include("New.").and include("first text")
+        build(carve, "incremental" => true)
+        expect(output("index.html")).to include("second text")
+      end
+
       it "rebuild the pages when a plugin rendered the excerpt before" do
         jekyll = edit_before("index.html")
         allow(jekyll).to receive(:render).and_wrap_original do |original|
