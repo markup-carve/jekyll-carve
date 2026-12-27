@@ -73,6 +73,14 @@ RSpec.describe "Carve includes" do
       expect(html).to include("{{ sub/frag.crv }}")
     end
 
+    it "takes a boolean only, so a quoted false does not turn includes on" do
+      ["false", "true", 1].each do |value|
+        config["carve"]["includes"] = value
+        expect { render("index.crv", "{{ sub/frag.crv }}\n") }
+          .to raise_error(ArgumentError, /carve\.includes: expected true or false/)
+      end
+    end
+
     it "expands the directive once the site asks" do
       expect(render("index.crv", "{{ sub/frag.crv }}\n")).to include("fragment")
     end
@@ -140,6 +148,15 @@ RSpec.describe "Carve includes" do
     it "is named when it cannot be read" do
       config["carve"]["include_root"] = File.join(root, "site", "index.crv")
       expect { render("index.crv", "x\n") }.to raise_error(ArgumentError, /\Acarve\.include_root: /)
+    end
+
+    it "is not the site source for an invalid value" do
+      [false, "", 1].each do |value|
+        config["carve"]["include_root"] = value
+        expect { converter.include_root }.to raise_error(ArgumentError, /carve\.include_root: expected an absolute path/)
+      end
+      config["carve"]["include_root"] = nil
+      expect(converter.include_root).to eq(File.expand_path(File.join(root, "site")))
     end
 
     it "widens containment when a root above the source is named" do
