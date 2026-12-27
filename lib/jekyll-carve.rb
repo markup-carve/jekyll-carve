@@ -167,12 +167,17 @@ module Jekyll
       # directory, which this package derives rather than reads, so that one is
       # expanded.
       def include_root
-        return nil unless carve_config["includes"]
+        includes = carve_config["includes"]
+        unless [nil, true, false].include?(includes)
+          raise ArgumentError, "carve.includes: expected true or false, got #{includes.inspect}"
+        end
+        return nil unless includes
 
         configured = carve_config["include_root"]
-        return configured.to_s if configured.is_a?(String) && !configured.empty?
+        return File.expand_path(site_source) if configured.nil?
+        return configured if configured.is_a?(String) && !configured.empty?
 
-        File.expand_path(site_source)
+        raise ArgumentError, "carve.include_root: expected an absolute path, got #{configured.inspect}"
       end
 
       # Carve extensions configured under `carve.extensions` in _config.yml.

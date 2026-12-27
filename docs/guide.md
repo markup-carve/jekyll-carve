@@ -188,6 +188,9 @@ carve:
   includes: true
 ```
 
+The setting takes `true` or `false`; any other value, such as a quoted
+`"false"`, stops the build.
+
 Paths resolve relative to the file that wrote them, and nothing resolves outside
 the containment root. The root is Jekyll's source directory unless
 `carve.include_root` names another one, and an include that would leave it is
@@ -203,7 +206,7 @@ Jekyll runs Liquid over a page with front matter before Carve sees it, and
 Liquid reads `{{ path }}` as an output tag. Set `render_with_liquid: false` in
 the front matter of a page that uses includes.
 
-`carve.include_root` must be an **absolute** path. A relative one is refused
+`carve.include_root` must be an **absolute** path. A relative or empty one is refused
 rather than resolved, because resolving it lands on whatever directory the build
 ran from, which is not a root anyone chose. The page being rendered has to sit
 inside the root too.
