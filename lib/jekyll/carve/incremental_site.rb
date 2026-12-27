@@ -47,7 +47,7 @@ module Jekyll
         @carve_replay = []
         @carve_files = {}
         @carve_layout_states = {}
-        @carve_graph = nil
+        @carve_graph = @carve_settings = nil
         @carve_writers = nil
         @carve_written = {}.compare_by_identity
         @carve_unwritten = {}
@@ -121,6 +121,10 @@ module Jekyll
 
       def carve_raw_request
         @carve_raw
+      end
+
+      def carve_settings
+        @carve_settings ||= converters.grep(Jekyll::Carve::Converter).map(&:settings_fingerprint)
       end
 
       def carve_graph

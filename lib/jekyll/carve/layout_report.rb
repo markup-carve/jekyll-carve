@@ -368,6 +368,7 @@ module Jekyll
 
       def initialize(requested, site, external, key)
         @key = key
+        @settings = site.carve_settings
         @external = external
         @requested = requested
         @reader = site.carve_reader_filter
@@ -483,7 +484,7 @@ module Jekyll
         end
         paths = direct.keys | indirect.keys | @files.keys
         {
-          "layout_reads" => LayoutReads.snapshot(@entry),
+          "settings" => @settings, "layout_reads" => LayoutReads.snapshot(@entry),
           "relative_base" => @relative_base, "producers" => @producers, "collections_dir" => @collections_dir,
           "enumerated" => @enumerated, "safe" => @safe, "later_readers" => @later_readers,
           "filter" => @rules.empty? ? nil : @reader,

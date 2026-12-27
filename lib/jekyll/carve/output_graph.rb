@@ -294,6 +294,8 @@ module Jekyll
         @document_paths[document] = path
         @paths[key] << path
         snapshot = outputs&.fetch(path, nil)
+        # Rendered with other Carve settings, so it renders again like a new page.
+        snapshot = nil if snapshot.is_a?(Hash) && snapshot["settings"] != @site.carve_settings
         requested = document.data["layout"]
         discover_local_suppliers(key, document, requested, snapshot) unless @local_suppliers.empty?
         if !@suppliers.empty? && !@recheck_suppliers
