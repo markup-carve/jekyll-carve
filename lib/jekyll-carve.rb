@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest/sha2"
 require "json"
 require "pathname"
 require "set"
@@ -142,6 +143,19 @@ module Jekyll
       end
 
       include Jekyll::Carve::ConverterReports
+
+      # The effective settings behind every rendered page, for the incremental
+      # build to compare, or nil when one is invalid. Symbol files count by
+      # content, read apart from `carve_symbols`: a hook may still set the map.
+      def settings_fingerprint
+        lint = lint_mode
+        symbols = symbol_sources.map { |source| source.is_a?(String) ? [source, load_symbol_file(source)] : source }
+        settings = [engine_extensions, heading_shift, raw_html?, symbols, include_root,
+                    lint, lint && lint_rules&.sort, lint && lint_platforms]
+        Digest::SHA256.hexdigest(settings.inspect)
+      rescue ArgumentError
+        nil
+      end
 
       # The containment root configured under `carve.include_root`, or nil when
       # `carve.includes` is off.

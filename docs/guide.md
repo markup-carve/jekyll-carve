@@ -32,7 +32,10 @@ plugins:
 
 ## Configuration
 
-Carve engine options are read from `_config.yml` under the `carve` key:
+Carve engine options are read from `_config.yml` under the `carve` key. With
+`incremental: true`, a build whose `carve` settings differ in effect from the
+last one renders every Carve page again; a page in another format that shows a
+Carve excerpt is not, as Jekyll does not track that.
 
 ```yaml
 carve:
@@ -140,6 +143,9 @@ carve:
     - _data/emoji.json
     - ship: "🚀"
 ```
+
+With `incremental: true`, an edit to a file named here renders every Carve page
+again, as a changed setting does.
 
 A path is resolved against the site source and confined to it, symlinks
 included - a link inside the source pointing at a file outside it is refused
@@ -409,3 +415,4 @@ has already removed the leading block by the time Carve runs.
 | `carve_extensions` | The extension list read from `carve.extensions` in `_config.yml` (empty by default). |
 | `carve_symbols` | The `:name:` map read from `carve.symbols` in `_config.yml`, or `nil` when the key is absent. Resolved once per build. |
 | `reset_symbols` | Drops the cached map. Called from the `site, after_reset` hook this plugin registers, which is what scopes the cache to a build so `jekyll serve --watch` picks up an edit to a symbol file. |
+| `settings_fingerprint` | A digest of the effective `carve` settings, compared by incremental builds; `nil` when a setting is invalid. |
