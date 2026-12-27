@@ -47,7 +47,7 @@ module Jekyll
         @carve_replay = []
         @carve_files = {}
         @carve_layout_states = {}
-        @carve_graph = @carve_settings = nil
+        @carve_graph = @carve_settings = @carve_live = nil
         @carve_writers = nil
         @carve_written = {}.compare_by_identity
         @carve_unwritten = {}
@@ -63,6 +63,7 @@ module Jekyll
             end
           end
           carve_graph.retire_outputs
+          @carve_left = carve_copy(carve_tables)
         end
       ensure
         @carve_post_render = false
@@ -124,7 +125,46 @@ module Jekyll
       end
 
       def carve_settings
-        @carve_settings ||= converters.grep(Jekyll::Carve::Converter).map(&:settings_fingerprint)
+        @carve_settings ||= begin
+          # On a reused site, what a page hook left behind is not configuration.
+          live = carve_tables
+          @carve_base = carve_copy(live) unless @carve_left == live
+          carve_fingerprints(@carve_base)
+        end
+      end
+
+      # The settings a page or excerpt rendering now gets, hooks included.
+      def carve_live_settings
+        live = carve_tables
+        return @carve_settings if @carve_settings && @carve_base == live
+
+        @carve_live = [carve_copy(live), carve_fingerprints(live)] unless @carve_live && @carve_live.first == live
+        @carve_live.last
+      end
+
+      def carve_tables
+        converters.grep(Jekyll::Carve::Converter).map(&:carve_config)
+      end
+
+      def carve_fingerprints(tables)
+        converters.grep(Jekyll::Carve::Converter).zip(tables).map { |converter, carve| converter.settings_fingerprint(carve) }
+      end
+
+      def carve_copy(value)
+        case value
+        when Hash then value.to_h { |key, item| [key, carve_copy(item)] }
+        when Array then value.map { |item| carve_copy(item) }
+        when String then value.dup
+        else value
+        end
+      end
+
+      def carve_rendered_with(document, settings)
+        if carve_rendering?(document)
+          carve_layout_report(document).rendered_with(settings)
+        elsif @carve_other_document && @carve_candidate.equal?(document)
+          @carve_shown |= [settings]
+        end
       end
 
       def carve_graph
@@ -259,7 +299,7 @@ module Jekyll
           return super
         end
 
-        @carve_templates = nil
+        @carve_templates = @carve_settings = @carve_live = nil
         @carve_external = BuildDependencies.new(regenerator)
         destination = IncludeEdges.resolve(dest)
         @carve_failed ||= Set.new
@@ -299,7 +339,11 @@ module Jekyll
         @carve_candidate = document
         converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
         @carve_other_document = !converter
-        return yield unless converter
+        @carve_shown = []
+        unless converter
+          regenerator.check_carve_excerpts(document, source_key)
+          return yield
+        end
         @carve_document = document
         @carve_reader_filter = IncludeEdges.layout_filter(self)
         @carve_key = converter.include_edges_key(document)
@@ -321,6 +365,9 @@ module Jekyll
         if @carve_observed_map&.respond_to?(:carve_reads=) && !@carve_observed_map.frozen?
           @carve_observed_map.carve_reads = nil
           @carve_observed_map.carve_writes = nil
+        end
+        if @carve_other_document && before_layouts && document.output
+          regenerator.record_carve_excerpts(document, source_key, @carve_shown)
         end
         report = @carve_reports[document] if before_layouts && document.output && @carve_key
         report&.hook_inputs(self)

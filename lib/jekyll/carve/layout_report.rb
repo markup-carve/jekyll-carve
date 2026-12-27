@@ -296,6 +296,11 @@ module Jekyll
           %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
       end
 
+      # What an output was rendered with. Several settings match no later build.
+      def self.settings(used)
+        used.one? ? used.first : used
+      end
+
       def self.requested?(record)
         return false unless record.key?("requested") && record.key?("raw")
 
@@ -369,6 +374,7 @@ module Jekyll
       def initialize(requested, site, external, key)
         @key = key
         @settings = site.carve_settings
+        @rendered_with = []
         @external = external
         @requested = requested
         @reader = site.carve_reader_filter
@@ -386,6 +392,11 @@ module Jekyll
         @later_readers = {}
         @resolutions = {}
         @dependencies = {}
+      end
+
+      def rendered_with(settings)
+        @rendered_with |= [settings]
+        @settings = OutputSnapshot.settings(@rendered_with)
       end
 
       def liquid_data(site)

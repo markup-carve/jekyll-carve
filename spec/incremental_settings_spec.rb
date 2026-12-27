@@ -187,4 +187,136 @@ RSpec.describe "Incremental builds after a Carve setting changes" do
       expect(skips?({})).to be(true)
     end
   end
+
+  describe "shown as an excerpt on a page in another format" do
+    let(:shifted) { { "heading_shift" => 1 } }
+
+    before do
+      write("_posts/2026-01-01-post.crv", "---\n---\n= Post\n\nMore.\n")
+      write("index.html", "---\n---\n{{ site.posts.last.excerpt }}")
+    end
+
+    it "renders that page again, then skips it" do
+      build({})
+      expect(output("index.html")).to include("<h1>Post</h1>")
+      build(shifted)
+      expect(output("index.html")).to include("<h2>Post</h2>")
+      expect(skips?(shifted, "index.html")).to be(true)
+    end
+
+    it "renders a document and a layout showing it again" do
+      write("_layouts/recent.html", "{{ site.posts.last.excerpt }}")
+      write("_notes/note.md", "---\nlayout: recent\n---\nNote\n")
+      build({})
+      build(shifted)
+      expect(output("notes/note.html")).to include("<h2>Post</h2>")
+    end
+
+    it "renders a page again that shows it through another excerpt" do
+      write("_posts/2026-01-02-outer.html", "---\n---\n{{ site.posts.last.excerpt }}\n\nMore.\n")
+      write("index.html", "---\n---\n{{ site.posts.first.excerpt }}")
+      build({})
+      build(shifted)
+      expect(output("index.html")).to include("<h2>Post</h2>")
+    end
+
+    it "renders it again for each destination" do
+      other = "#{@out}2"
+      [@out, other].each { |dest| build({}, dest: dest) }
+      [@out, other].each { |dest| build(shifted, dest: dest) }
+      expect([output("index.html"), output("index.html", dest: other)]).to all(include("<h2>Post</h2>"))
+    end
+
+    it "skips a page that shows none, or no longer does" do
+      write("plain.html", "---\n---\nPlain")
+      build({})
+      write("index.html", "---\n---\nNo excerpt")
+      build({})
+      expect(skips?(shifted, "plain.html")).to be(true)
+      expect(skips?({}, "index.html")).to be(true)
+    end
+
+    it "renders it again when a symbol file changes" do
+      write("_data/symbols.json", '{ "smile": "FIRST" }')
+      write("_posts/2026-01-01-post.crv", "---\n---\n:smile:\n\nMore.\n")
+      symbols = { "symbols" => "_data/symbols.json" }
+      build(symbols)
+      write("_data/symbols.json", '{ "smile": "SECOND" }')
+      build(symbols)
+      expect(output("index.html")).to include("SECOND")
+    end
+  end
+
+  describe "in a hook" do
+    # What the hook sets, as a plugin reading its own file or environment would.
+    def hooked(owner, event, jekyll = site(@out, "carve" => {}))
+      Jekyll::Hooks.register(owner, event) do |item, *|
+        built = item.is_a?(Jekyll::Site) ? item : item.site
+        built.config["carve"]["heading_shift"] = @shift if built.equal?(jekyll)
+      end
+      jekyll
+    end
+
+    %i[after_reset post_read pre_render].each do |event|
+      it "renders unchanged pages again when site #{event} sets another value" do
+        [1, 2].each do |shift|
+          @shift = shift
+          hooked(:site, event).process
+        end
+        expect(output("page.html")).to include("<h3>Title</h3>")
+      end
+    end
+
+    it "renders unchanged pages again when a page hook sets another value" do
+      [1, 2].each do |shift|
+        @shift = shift
+        hooked(:pages, :pre_render).process
+      end
+      expect(output("page.html")).to include("<h3>Title</h3>")
+    end
+
+    it "renders unchanged pages again on each rebuild of one site" do
+      jekyll = hooked(:pages, :pre_render)
+      [1, 1, 2].each do |shift|
+        @shift = shift
+        jekyll.process
+      end
+      expect(output("page.html")).to include("<h3>Title</h3>")
+    end
+
+    it "renders a page again whose excerpt was rendered with another value" do
+      write("_posts/2026-01-01-post.crv", "---\n---\n= Post\n\nMore.\n")
+      write("index.html", "---\n---\n{{ site.posts.last.excerpt }}")
+      [1, 2].each do |shift|
+        @shift = shift
+        hooked(:pages, :pre_render).process
+      end
+      expect(output("index.html")).to include("<h3>Post</h3>")
+    end
+
+    it "renders pages once more after the hook is gone, then skips them" do
+      @shift = 1
+      hooked(:pages, :pre_render).process
+      build({})
+      expect(output("page.html")).to include("<h1>Title</h1>")
+      expect(skips?({})).to be(true)
+    end
+
+    it "renders unchanged pages again when a page hook changes a list in place" do
+      %w[details heading-permalinks].each do |name|
+        jekyll = site(@out, "carve" => { "extensions" => [] })
+        Jekyll::Hooks.register(:pages, :pre_render) do |page|
+          page.site.config["carve"]["extensions"].replace([name]) if page.site.equal?(jekyll)
+        end
+        jekyll.process
+      end
+      expect(output("page.html")).to include("permalink")
+    end
+
+    it "skips unchanged pages when the hook sets the configured value" do
+      @shift = 0
+      hooked(:pages, :pre_render).process
+      expect(skips?({})).to be(true)
+    end
+  end
 end

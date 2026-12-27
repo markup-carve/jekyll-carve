@@ -132,6 +132,8 @@ module Jekyll
     # be a layout Jekyll cannot register again.
     module IncludeEdges
       OUTPUTS = "carve_outputs"
+      # Settings behind the Carve excerpts on a page in another format, by output.
+      EXCERPTS = "carve_excerpts"
       WATCH = "carve_watch"
       TARGETS = "carve_targets"
       GUESSED = "carve_guessed"
@@ -614,7 +616,7 @@ module Jekyll
       # need the inputs of their last render, even across that replacement.
       def add(path)
         carve_recorded << path
-        retained = metadata[path]&.slice(IncludeEdges::OUTPUTS, "carve_suppliers", "carve_unwritten")
+        retained = metadata[path]&.slice(IncludeEdges::OUTPUTS, IncludeEdges::EXCERPTS, "carve_suppliers", "carve_unwritten")
         super.tap { metadata[path].merge!(retained) if retained }
       end
 
@@ -638,6 +640,25 @@ module Jekyll
           site.carve_graph.changed(key)
           carve_pending[document] = true
         end
+      end
+
+      def check_carve_excerpts(document, key)
+        shown = metadata.dig(key, IncludeEdges::EXCERPTS)
+        return if shown.nil? || (document.is_a?(Document) && !document.write?)
+        return if document.data["regenerate"] || (document.is_a?(Page) && document.asset_file?)
+
+        settings = shown[IncludeEdges.output_path(document)]
+        carve_pending[document] = true if settings && settings != site.carve_settings
+      end
+
+      def record_carve_excerpts(document, key, used)
+        entry = metadata[key]
+        return if entry.nil? || (used.empty? && !entry.key?(IncludeEdges::EXCERPTS))
+
+        shown = (entry[IncludeEdges::EXCERPTS] ||= {})
+        shown.delete(path = IncludeEdges.output_path(document))
+        shown[path] = OutputSnapshot.settings(used) unless used.empty?
+        entry.delete(IncludeEdges::EXCERPTS) if shown.empty?
       end
 
       def carve_pending

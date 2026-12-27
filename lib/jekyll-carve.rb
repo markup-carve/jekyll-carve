@@ -70,6 +70,7 @@ module Jekyll
         root = include_root
         include_page = !(root.nil? || source_path(document).nil?)
         @logged_includes = Set.new
+        note_settings(document, excerpt)
         html = render(content.to_s, document, include_page ? root : nil, excerpt: excerpt)
         # An excerpt lacks the ids below its cut; its whole document is linted instead.
         lint(content.to_s, document, include_page ? root : nil) if lint_mode && !excerpt
@@ -147,7 +148,10 @@ module Jekyll
       # The effective settings behind every rendered page, for the incremental
       # build to compare, or nil when one is invalid. Symbol files count by
       # content, read apart from `carve_symbols`: a hook may still set the map.
-      def settings_fingerprint
+      # Given a table, that one is read in place of the configured one.
+      def settings_fingerprint(carve = nil)
+        return self.class.new(@config.merge("carve" => carve)).settings_fingerprint if carve
+
         lint = lint_mode
         symbols = symbol_sources.map { |source| source.is_a?(String) ? [source, load_symbol_file(source)] : source }
         settings = [engine_extensions, heading_shift, raw_html?, symbols, include_root,
@@ -241,6 +245,12 @@ module Jekyll
       # Returns nothing.
       def reset_symbols
         remove_instance_variable(:@symbols) if defined?(@symbols)
+      end
+
+      # The `carve` table from _config.yml, or an empty Hash.
+      def carve_config
+        config = @config.is_a?(Hash) ? @config["carve"] : nil
+        config.is_a?(Hash) ? config : {}
       end
 
       # `carve.raw_html: true` emits `=html` blocks and spans verbatim. Carve
@@ -460,6 +470,17 @@ module Jekyll
         result[:value]
       end
 
+      # Tell the incremental build which settings this render gets.
+      def note_settings(document, excerpt)
+        site = document.site if document.respond_to?(:site)
+        return unless site.respond_to?(:carve_live_settings) && site.incremental?
+
+        settings = site.carve_live_settings
+        return site.carve_rendered_with(document, settings) unless excerpt
+
+        excerpt.carve_inputs << ->(reader) { reader.site.carve_rendered_with(reader, settings) }
+      end
+
       # Log each lint finding as a build warning, located in the source file.
       #
       # Runs after rendering, so a bad include root is reported by the render
@@ -650,12 +671,6 @@ module Jekyll
 
         site = document.respond_to?(:site) ? document.site : nil
         site.respond_to?(:in_source_dir) ? site.in_source_dir(path) : File.expand_path(path, site_source)
-      end
-
-      # The `carve` table from _config.yml, or an empty Hash.
-      def carve_config
-        config = @config.is_a?(Hash) ? @config["carve"] : nil
-        config.is_a?(Hash) ? config : {}
       end
 
       # The configured symbol sources, always as an Array.
