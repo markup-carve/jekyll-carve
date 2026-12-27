@@ -131,6 +131,18 @@ RSpec.describe Jekyll::Carve::Converter do
   # option. Without a map the engine renders the shortcode as its own source
   # text, which is correct and is also what a site configuring one does not
   # want. See jekyll-carve#7.
+  describe "carve.cite" do
+    let(:source) { "See :cite[doe].\n\n::: references\n:: doe\n: A Book\n:::\n" }
+
+    [["carve.cite"], ["citations"], ["carve.cite", "citations"]].each do |names|
+      it "links and numbers a citation with #{names.join(" and ")}" do
+        html = described_class.new("carve" => { "extensions" => names }).convert(source)
+        expect(html).to include('<a href="#ref-doe" data-cite-key="doe">1</a>')
+        expect(html).to include('<li id="ref-doe">A Book</li>')
+      end
+    end
+  end
+
   describe "#carve_symbols" do
     let(:fixtures) { File.expand_path("fixtures", __dir__) }
 
