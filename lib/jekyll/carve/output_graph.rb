@@ -14,6 +14,7 @@ module Jekyll
         @propagated = Set.new
         @producers = Set.new
         @previous = Set.new
+        @excerpts = Set.new
         @suppliers = {}
         @local_suppliers = {}
         @prerequisites = {}
@@ -35,7 +36,7 @@ module Jekyll
         site.collections.each_value do |collection|
           collection.docs.each { |doc| collect(doc.path, doc) }
         end
-        check_competing_writers unless @owners.empty? && @previous.empty?
+        check_competing_writers unless @owners.empty? && @previous.empty? && @excerpts.empty?
         @tracked.each do |key, pairs|
           pairs.each do |snapshot, _|
             snapshot.fetch("upstream", {}).each do |source, prior|
@@ -61,6 +62,7 @@ module Jekyll
             record.is_a?(Hash) && record["destination"] == @destination && !current&.include?(path)
           end
           entry["carve_unwritten"]&.delete(@destination) unless current&.empty?
+          retire_excerpts(source, entry[IncludeEdges::EXCERPTS])
         end
       end
 
@@ -183,6 +185,13 @@ module Jekyll
 
       private
 
+      # All writers of a path with a stale excerpt rendered in this build. A record
+      # that none of them renewed belongs to a page that left the path.
+      def retire_excerpts(source, shown)
+        renewed = @site.regenerator.carve_shown
+        shown&.delete_if { |path, _| @excerpts.include?(path) && @writers.key?(path) && !renewed.include?([source, path]) }
+      end
+
       def expand_producers
         pending = @producers.to_a
         visited = Set.new
@@ -232,6 +241,7 @@ module Jekyll
             entry.delete("carve_suppliers")
           end
           entry.delete("carve_unwritten") unless entry["carve_unwritten"].is_a?(Hash)
+          entry[IncludeEdges::EXCERPTS]&.each { |path, settings| @excerpts.add(path) if settings != site.carve_settings }
           outputs = entry[IncludeEdges::OUTPUTS]
           next if outputs.nil?
 
@@ -244,7 +254,8 @@ module Jekyll
       end
 
       # Jekyll writes pages, static files and collection documents in order.
-      # If a Carve source competes for a path, run all writers in that order.
+      # If a Carve source competes for a path, or a page there shows a Carve excerpt
+      # with other settings, run all writers in that order.
       def check_competing_writers
         @site.each_site_file do |document|
           next if @document_paths.key?(document)
@@ -253,7 +264,7 @@ module Jekyll
           @document_paths[document] = path
           (@writers[path] ||= {}.compare_by_identity)[document] = false
           owner = @owners[path]
-          next unless owner || @previous.include?(path)
+          next unless owner || @previous.include?(path) || @excerpts.include?(path)
 
           @stale.add(owner) if owner
           @site.regenerator.carve_pending[document] = true

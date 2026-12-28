@@ -296,6 +296,12 @@ module Jekyll
           %w[includes indirect layout_files].all? { |field| paths?(record[field].keys) }
       end
 
+      # What an output was rendered with. Settings a hook changed stay a list, which
+      # matches no later build: only the hook knows what it sets then.
+      def self.settings(used, configured)
+        used == [configured] ? configured : used
+      end
+
       def self.requested?(record)
         return false unless record.key?("requested") && record.key?("raw")
 
@@ -368,7 +374,8 @@ module Jekyll
 
       def initialize(requested, site, external, key)
         @key = key
-        @settings = site.carve_settings
+        @settings = @configured = site.carve_settings
+        @rendered_with = []
         @external = external
         @requested = requested
         @reader = site.carve_reader_filter
@@ -386,6 +393,11 @@ module Jekyll
         @later_readers = {}
         @resolutions = {}
         @dependencies = {}
+      end
+
+      def rendered_with(settings)
+        @rendered_with |= [settings]
+        @settings = OutputSnapshot.settings(@rendered_with, @configured)
       end
 
       def liquid_data(site)
