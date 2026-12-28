@@ -47,7 +47,7 @@ module Jekyll
         @carve_replay = []
         @carve_files = {}
         @carve_layout_states = {}
-        @carve_graph = @carve_settings = @carve_live = nil
+        @carve_graph = @carve_settings = @carve_live = @carve_configured = nil
         @carve_writers = nil
         @carve_written = {}.compare_by_identity
         @carve_unwritten = {}
@@ -63,7 +63,7 @@ module Jekyll
             end
           end
           carve_graph.retire_outputs
-          @carve_left = carve_copy(carve_tables)
+          @carve_left = carve_tables.inspect
         end
       ensure
         @carve_post_render = false
@@ -124,22 +124,33 @@ module Jekyll
         @carve_raw
       end
 
-      def carve_settings
-        @carve_settings ||= begin
-          # On a reused site, what a page hook left behind is not configuration.
-          live = carve_tables
-          @carve_base = carve_copy(live) unless @carve_left == live
-          carve_fingerprints(@carve_base)
-        end
+      # Page and document hooks run from here on, so the configuration is read first.
+      def render_docs(payload)
+        carve_configuration if incremental?
+        super
       end
 
-      # The settings a page or excerpt rendering now gets, hooks included.
-      def carve_live_settings
-        live = carve_tables
-        return @carve_settings if @carve_settings && @carve_base == live
+      def carve_settings
+        @carve_settings ||= carve_fingerprints(carve_configuration)
+      end
 
-        @carve_live = [carve_copy(live), carve_fingerprints(live)] unless @carve_live && @carve_live.first == live
+      # The settings a page or excerpt rendering now gets, hooks included. Tables
+      # are compared as text, as the order of a symbol map counts too.
+      def carve_live_settings
+        tables = converters.grep(Jekyll::Carve::Converter).map(&:carve_render_config)
+        text = tables.inspect
+        @carve_live = [text, carve_fingerprints(tables)] unless @carve_live && @carve_live.first == text
         @carve_live.last
+      end
+
+      def carve_configuration
+        return @carve_base if @carve_configured
+
+        @carve_configured = true
+        # On a reused site, what a page hook left behind is not configuration.
+        tables = carve_tables
+        @carve_base = carve_copy(tables) unless @carve_base && @carve_left == tables.inspect
+        @carve_base
       end
 
       def carve_tables
@@ -299,7 +310,7 @@ module Jekyll
           return super
         end
 
-        @carve_templates = @carve_settings = @carve_live = nil
+        @carve_templates = @carve_settings = @carve_live = @carve_configured = nil
         @carve_external = BuildDependencies.new(regenerator)
         destination = IncludeEdges.resolve(dest)
         @carve_failed ||= Set.new
@@ -340,10 +351,8 @@ module Jekyll
         converter = Array(converters).grep(Jekyll::Carve::Converter).find { |item| item.matches(document.extname) }
         @carve_other_document = !converter
         @carve_shown = []
-        unless converter
-          regenerator.check_carve_excerpts(document, source_key)
-          return yield
-        end
+        return yield unless converter
+
         @carve_document = document
         @carve_reader_filter = IncludeEdges.layout_filter(self)
         @carve_key = converter.include_edges_key(document)

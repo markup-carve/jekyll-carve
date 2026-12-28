@@ -642,22 +642,13 @@ module Jekyll
         end
       end
 
-      def check_carve_excerpts(document, key)
-        shown = metadata.dig(key, IncludeEdges::EXCERPTS)
-        return if shown.nil? || (document.is_a?(Document) && !document.write?)
-        return if document.data["regenerate"] || (document.is_a?(Page) && document.asset_file?)
-
-        settings = shown[IncludeEdges.output_path(document)]
-        carve_pending[document] = true if settings && settings != site.carve_settings
-      end
-
       def record_carve_excerpts(document, key, used)
         entry = metadata[key]
         return if entry.nil? || (used.empty? && !entry.key?(IncludeEdges::EXCERPTS))
 
         shown = (entry[IncludeEdges::EXCERPTS] ||= {})
         shown.delete(path = IncludeEdges.output_path(document))
-        shown[path] = OutputSnapshot.settings(used) unless used.empty?
+        shown[path] = OutputSnapshot.settings(used, site.carve_settings) unless used.empty?
         entry.delete(IncludeEdges::EXCERPTS) if shown.empty?
       end
 

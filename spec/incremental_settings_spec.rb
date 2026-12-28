@@ -318,5 +318,70 @@ RSpec.describe "Incremental builds after a Carve setting changes" do
       hooked(:pages, :pre_render).process
       expect(skips?({})).to be(true)
     end
+
+    it "renders a page again when the configuration catches up with the hook" do
+      @shift = 1
+      hooked(:pages, :pre_render, site(@out, "carve" => { "heading_shift" => 0 })).process
+      @shift = 2
+      hooked(:pages, :pre_render, site(@out, "carve" => { "heading_shift" => 1 })).process
+      expect(output("page.html")).to include("<h3>Title</h3>")
+    end
+
+    it "renders pages again on a reused site after a hook of high priority" do
+      jekyll = site(@out, "carve" => {})
+      Jekyll::Hooks.register(:pages, :pre_render, priority: :high) do |page|
+        page.site.config["carve"]["heading_shift"] = @shift if page.site.equal?(jekyll)
+      end
+      [1, 2].each do |shift|
+        @shift = shift
+        jekyll.process
+      end
+      expect(output("page.html")).to include("<h3>Title</h3>")
+    end
+
+    it "records the symbol map that a page was rendered with" do
+      write("_posts/2026-01-01-post.crv", "---\n---\n:smile:\n")
+      write("page.crv", "---\n---\n:smile:\n")
+      jekyll = site(@out, "carve" => { "symbols" => { "smile" => "FIRST" } })
+      Jekyll::Hooks.register(:pages, :pre_render) do |page|
+        page.site.config["carve"]["symbols"] = { "smile" => "SECOND" } if page.site.equal?(jekyll)
+      end
+      jekyll.process
+      expect(output("page.html")).to include("FIRST")
+      build({ "symbols" => { "smile" => "SECOND" } })
+      expect(output("page.html")).to include("SECOND")
+    end
+  end
+
+  describe "on a reused site" do
+    it "builds a first Carve page added later" do
+      File.rename(File.join(@source, "page.crv"), File.join(@source, "page.txt"))
+      write("index.html", "---\n---\nPlain")
+      jekyll = site(@out, "carve" => {})
+      jekyll.process
+      write("late.crv", "---\n---\n= Late\n")
+      jekyll.process
+      expect(output("late.html")).to include("<h1>Late</h1>")
+    end
+
+    it "renders pages again when the symbol map changes its order" do
+      write("page.crv", "---\n---\n{% for symbol in site.carve.symbols %}{{ symbol[0] }}{% endfor %}\n")
+      jekyll = site(@out, "carve" => { "symbols" => { "a" => "A", "b" => "B" } })
+      jekyll.process
+      expect(output("page.html")).to include("ab")
+      jekyll.config["carve"]["symbols"] = { "b" => "B", "a" => "A" }
+      jekyll.process
+      expect(output("page.html")).to include("ba")
+    end
+  end
+
+  it "keeps the last writer of a path that a page with an excerpt shares" do
+    write("_posts/2026-01-01-post.crv", "---\n---\n= Post\n\nMore.\n")
+    write("index.html", "---\n---\n{{ site.posts.last.excerpt }}")
+    write("_notes/note.md", "---\npermalink: /\n---\nNote\n")
+    [{}, { "heading_shift" => 1 }].each do |carve|
+      build(carve)
+      expect(output("index.html")).to include("Note")
+    end
   end
 end

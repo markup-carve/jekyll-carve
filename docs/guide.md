@@ -38,7 +38,8 @@ last one renders every Carve page again, and every page in another format that
 shows a Carve excerpt. A setting a plugin hook changes counts as well. Where a
 page or document hook changes one, the pages rendered with it render again in
 every build, as the value the hook sets next is not known before.
-Pages already written when such a hook is added are not noticed: run
+Pages already written when such a hook is added are not noticed, and neither are
+pages with an excerpt that an older version of the plugin wrote: run
 `jekyll clean` once.
 
 ```yaml

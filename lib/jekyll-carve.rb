@@ -230,7 +230,14 @@ module Jekyll
       def carve_symbols
         return @symbols if defined?(@symbols)
 
+        @symbols_setting = carve_config["symbols"].dup
         @symbols = build_symbols
+      end
+
+      # The `carve` table as a render reads it now: the symbol map stays as the
+      # first render of the build resolved it.
+      def carve_render_config
+        defined?(@symbols) ? carve_config.merge("symbols" => @symbols_setting) : carve_config
       end
 
       # Drop the cached map, so the next render resolves it again.
