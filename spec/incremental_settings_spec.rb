@@ -384,4 +384,31 @@ RSpec.describe "Incremental builds after a Carve setting changes" do
       expect(output("index.html")).to include("Note")
     end
   end
+
+  it "renders the next page at a path once after a page with an excerpt left it" do
+    write("_posts/2026-01-01-post.crv", "---\n---\n= Post\n\nMore.\n")
+    write("old.html", "---\npermalink: /x.html\n---\n{{ site.posts.last.excerpt }}")
+    build({})
+    File.rename(File.join(@source, "old.html"), File.join(@source, "_old.html"))
+    write("new.md", "---\npermalink: /x.html\n---\nNew\n")
+    build({ "heading_shift" => 1 })
+    expect(output("x.html")).to include("New")
+    expect(skips?({ "heading_shift" => 1 }, "x.html")).to be(true)
+  end
+
+  it "keeps a hook's value out of the configuration after a failed build" do
+    jekyll = site(@out, "carve" => {})
+    Jekyll::Hooks.register(:pages, :pre_render) do |page|
+      page.site.config["carve"]["heading_shift"] = @shift if page.site.equal?(jekyll)
+    end
+    failing = true
+    Jekyll::Hooks.register(:site, :post_render) { |built| raise "stop" if failing && built.equal?(jekyll) }
+    @shift = 1
+    expect { jekyll.process }.to raise_error("stop")
+    failing = false
+    jekyll.process
+    @shift = 2
+    jekyll.process
+    expect(output("page.html")).to include("<h3>Title</h3>")
+  end
 end

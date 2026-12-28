@@ -62,6 +62,7 @@ module Jekyll
             record.is_a?(Hash) && record["destination"] == @destination && !current&.include?(path)
           end
           entry["carve_unwritten"]&.delete(@destination) unless current&.empty?
+          retire_excerpts(source, entry[IncludeEdges::EXCERPTS])
         end
       end
 
@@ -183,6 +184,13 @@ module Jekyll
       end
 
       private
+
+      # All writers of a path with a stale excerpt rendered in this build. A record
+      # that none of them renewed belongs to a page that left the path.
+      def retire_excerpts(source, shown)
+        renewed = @site.regenerator.carve_shown
+        shown&.delete_if { |path, _| @excerpts.include?(path) && @writers.key?(path) && !renewed.include?([source, path]) }
+      end
 
       def expand_producers
         pending = @producers.to_a

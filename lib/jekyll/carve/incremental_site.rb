@@ -63,9 +63,9 @@ module Jekyll
             end
           end
           carve_graph.retire_outputs
-          @carve_left = carve_tables.inspect
         end
       ensure
+        @carve_left = carve_tables.inspect if @carve_configured
         @carve_post_render = false
         @carve_graph&.stop_watching_moves
       end

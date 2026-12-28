@@ -648,8 +648,14 @@ module Jekyll
 
         shown = (entry[IncludeEdges::EXCERPTS] ||= {})
         shown.delete(path = IncludeEdges.output_path(document))
+        carve_shown << [key, path]
         shown[path] = OutputSnapshot.settings(used, site.carve_settings) unless used.empty?
         entry.delete(IncludeEdges::EXCERPTS) if shown.empty?
+      end
+
+      # The outputs whose excerpts were recorded during this build.
+      def carve_shown
+        @carve_shown ||= Set.new
       end
 
       def carve_pending
@@ -679,6 +685,7 @@ module Jekyll
         @carve_forgotten = nil
         @carve_reports = nil
         @carve_recorded = nil
+        @carve_shown = nil
         super
       end
 
