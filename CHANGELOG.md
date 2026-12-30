@@ -8,6 +8,32 @@ moves therefore get an entry of their own.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-30
+
+Incremental builds pick up changed settings, symbol files and includes, and excerpts resolve their includes against their own post.
+
+### Breaking
+
+- `carve.includes` takes `true` or `false` only, and with includes on, `carve.include_root` takes an absolute path only. A quoted `"true"` or `"false"` or an empty root now stops the build; write the boolean, and remove an empty `include_root` (#90).
+
+### Fixes
+
+- Incremental builds render a page again when a `carve` setting, a file named in `carve.symbols` or a setting changed by a plugin hook differs from the last build, also on pages in another format that show a Carve excerpt (#92, #94).
+- Incremental builds render Carve pages again after an upgrade of carve-lang or of this plugin (#96).
+- After a failed build, such as one stopped by `carve.lint: strict`, the next incremental build renders every page again instead of passing with old output (#82).
+- With several destinations, each one follows its own include and layout changes (#82).
+- A page is no longer rebuilt for an include it dropped when that file only looks like its layout and Jekyll reads no layout from it (#87).
+- An excerpt shown on another page resolves its includes against the post it comes from, and each page showing it is rebuilt when an included file changes (#91).
+- Strict lint checks the complete post once and no longer fails on an excerpt that links to a heading below the cut (#91).
+- `carve.cite` in `carve.extensions` renders citations as links with numbers and `::: references` as a reference list (#88).
+- With includes on, an error about an extension or a symbol file names that option instead of `carve.include_root` (#88).
+- `carve.lint_rules` can still turn off findings such as `include-no-resolver` with carve-lang 0.2.4, which refuses those ids in its own rule list (#96).
+- The gem contains the `docs/` files its README links to (#96).
+
+### Improvements
+
+- Lint is faster on pages with many findings: 8,000 findings take 0.4 instead of 1.0 seconds (#89).
+
 ## [0.2.2] - 2026-12-19
 
 Jekyll pages lint with the carve-lang 0.2.3 engine, and sites can turn single lint rules on or off (#63).
