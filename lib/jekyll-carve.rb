@@ -148,13 +148,14 @@ module Jekyll
       # The effective settings behind every rendered page, for the incremental
       # build to compare, or nil when one is invalid. Symbol files count by
       # content, read apart from `carve_symbols`: a hook may still set the map.
-      # Given a table, that one is read in place of the configured one.
+      # Given a table, that one is read in place of the configured one. The
+      # versions count too, as another engine may render a page differently.
       def settings_fingerprint(carve = nil)
         return self.class.new(@config.merge("carve" => carve)).settings_fingerprint if carve
 
         lint = lint_mode
         symbols = symbol_sources.map { |source| source.is_a?(String) ? [source, load_symbol_file(source)] : source }
-        settings = [engine_extensions, heading_shift, raw_html?, symbols, include_root,
+        settings = [::Carve::VERSION, VERSION, engine_extensions, heading_shift, raw_html?, symbols, include_root,
                     lint, lint && lint_rules&.sort, lint && lint_platforms]
         Digest::SHA256.hexdigest(settings.inspect)
       rescue ArgumentError
@@ -289,8 +290,13 @@ module Jekyll
         return nil if value.empty?
 
         rules = value.to_h { |name, state| lint_rule_entry(name, state) }
-        probe_lint("carve.lint_rules", rules: rules)
+        probe_lint("carve.lint_rules", rules: engine_rules(rules))
         rules
+      end
+
+      # The entries of `carve.lint_rules` that the engine's `rules` option takes.
+      def engine_rules(rules)
+        rules.except(*PARSE_CODES)
       end
 
       # One `carve.lint_rules` entry as [rule id, "on" or "off"].
@@ -336,7 +342,9 @@ module Jekyll
       def probe_lint(setting, **options)
         ::Carve.lint("", **options)
       rescue ::Carve::EngineError => e
-        raise ArgumentError, "#{setting}: #{e.message.sub(/\Aoption \w+: /, '')}"
+        # carve-lang 0.2.4 says "invalid" where 0.2.3 said "unknown".
+        reason = e.message.sub(/\Aoption \w+: /, "").sub(/\Ainvalid (?=rule |platform )/, "unknown ")
+        raise ArgumentError, "#{setting}: #{reason}"
       end
 
       # carve-lang's default cap on include warnings per page.
@@ -346,6 +354,20 @@ module Jekyll
       UNCAPPED_INCLUDE_NOTICES = %w[
         include-attributes-unused include-expanded-roundtrip include-footnote-rename
         include-heading-clamp include-id-rename include-lines-table-rows-hint
+      ].freeze
+
+      # Codes the parser reports. Lint shows them too, but they are no lint rules:
+      # carve-lang 0.2.4 and later refuses them in `rules`, so this plugin drops
+      # them itself when `carve.lint_rules` turns one off.
+      PARSE_CODES = %w[
+        delimited-table-malformed duplicate-abbreviation-definition duplicate-footnote-definition
+        duplicate-id duplicate-link-reference-definition duplicate-snippet fence-opener-fallback
+        fence-title-syntax include-budget include-cols-duplicate include-cols-invalid
+        include-cycle include-depth include-heading-clamp include-lines-out-of-range
+        include-no-resolver include-non-text include-not-found include-option-invalid
+        include-outside-root include-region-invalid include-rows-out-of-range include-section
+        include-selection-conflict include-unreadable unclosed-code-fence unclosed-comment-fence
+        unclosed-container-fence unclosed-frontmatter
       ].freeze
 
       # Check the 0.2 API as well as the declared dependency range.
@@ -499,11 +521,10 @@ module Jekyll
         page = "(no page)" if page.nil? || page.empty?
         # 0.2 lint reads no extensions (C2-W-109).
         options = {}
-        options[:rules] = lint_rules if lint_rules
+        options[:rules] = engine_rules(lint_rules) if lint_rules
         options[:platforms] = lint_platforms if lint_platforms
         options.update(root: root, source_path: source_path(document)) if root
-        # The engine accepts parse-channel ids such as include-no-resolver in
-        # `rules` but still reports them, so a rule turned off is dropped here.
+        # `rules` does not reach the parse codes, so one turned off is dropped here.
         reported = ::Carve.lint(content, **options)
         findings = reported.reject { |finding| lint_rule_off?(finding[:code]) }
         offset = front_matter_lines(document)

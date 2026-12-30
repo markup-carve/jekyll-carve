@@ -35,7 +35,8 @@ plugins:
 Carve engine options are read from `_config.yml` under the `carve` key. With
 `incremental: true`, a build whose `carve` settings differ in effect from the
 last one renders every Carve page again, and every page in another format that
-shows a Carve excerpt. A setting a plugin hook changes counts as well. Where a
+shows a Carve excerpt. So does a build with another version of carve-lang or of
+this plugin. A setting a plugin hook changes counts as well. Where a
 page or document hook changes one, the pages rendered with it render again in
 every build, as the value the hook sets next is not known before.
 Pages written before such a hook was added, or while it set the configured value,
