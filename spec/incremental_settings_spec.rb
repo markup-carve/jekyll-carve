@@ -63,6 +63,14 @@ RSpec.describe "Incremental builds after a Carve setting changes" do
     expect { build({ "lint" => "strict" }) }.to raise_error(Jekyll::Errors::FatalException, /lint finding/)
   end
 
+  it "renders unchanged pages again once with another engine version" do
+    build({})
+    expect(skips?({})).to be(true)
+    stub_const("Carve::VERSION", "0.2.99")
+    expect(skips?({})).to be(false)
+    expect(skips?({})).to be(true)
+  end
+
   it "renders a page written before settings were recorded once" do
     build({})
     metadata = File.join(@source, ".jekyll-metadata")

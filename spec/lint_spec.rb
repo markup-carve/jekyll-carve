@@ -114,6 +114,28 @@ RSpec.describe "carve.lint" do
       expect { converter.check_lint! }.not_to raise_error
     end
 
+    # carve-lang 0.2.4 refuses a parse code in `rules`.
+    it "keeps parse codes from the engine's rules" do
+      seen = []
+      allow(Carve).to receive(:lint).and_wrap_original do |lint, source, **options|
+        seen << options[:rules]
+        lint.call(source, **options)
+      end
+      carve["lint_rules"] = { "include-no-resolver" => "off", "duplicate-id" => "on", "heading-marker-mixed" => "on" }
+      converter.convert("{{ part.crv }}\n")
+      expect(warnings).to be_empty
+      expect(seen).to eq([{ "heading-marker-mixed" => "on" }] * 2)
+    end
+
+    it "names an unknown rule the same for each engine wording" do
+      allow(Carve).to receive(:lint).and_raise(
+        Carve::EngineError.new("name" => "option", "category" => "option", "status" => 2,
+                               "message" => "option rules: invalid rule no-such-rule"),
+      )
+      carve["lint_rules"] = ["no-such-rule"]
+      expect { converter.convert("x\n") }.to raise_error(ArgumentError, "carve.lint_rules: unknown rule no-such-rule")
+    end
+
     it "is ignored while lint is off" do
       carve.update("lint" => false, "lint_rules" => { "no-such-rule" => "on" })
       expect { converter.convert("= A\n\n# B\n") }.not_to raise_error
