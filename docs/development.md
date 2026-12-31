@@ -15,7 +15,7 @@ the loaded library disagree. CI runs it before the suite:
 
 ```sh
 bundle exec ruby script/verify_engine_pin.rb
-# carve-lang 0.2.3 from rubygems.org (Gemfile pins 0.2.3)
+# carve-lang 0.2.4 from rubygems.org (Gemfile pins 0.2.4)
 ```
 
 An installed copy of this gem resolves differently, through the range

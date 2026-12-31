@@ -68,7 +68,9 @@ the page), `toc` (`carve.tocPlacement`, a table where a `::: toc` block
 stands), `external-links`, `autolink` and `link-policy`.
 
 The 0.2 Ruby binding enables an extension by name only, so `carve.extensions`
-takes names, not options. In an included file, an extension claims its
+takes names, not options. With carve-lang 0.2.4, `carve.tableChart` adds the chart
+data to a table with `{chart=bar}`, `line` or `pie`; the page needs Chart.js to
+draw it. In an included file, an extension claims its
 construct only when the including page uses it too
 ([carve-rs#4481](https://github.com/markup-carve/carve-rs/issues/4481)).
 
@@ -220,7 +222,9 @@ inside the root too.
 A target that cannot be read is reported against the page that asked for it, and
 the directive is left as written. The code names the cause: `include-not-found`,
 `include-outside-root`, `include-cycle` and the other codes of Carve 0.2
-(C2-N-061). A directive inside a sentence is text in 0.2 and is never expanded
+(C2-N-061). With carve-lang 0.2.4, one page reads at most 1,000 includes, refused
+ones counted too. Later ones stay as written with the code `include-budget`.
+Past 100 include warnings on a page, one line gives the number of further ones. A directive inside a sentence is text in 0.2 and is never expanded
 (C2-N-002).
 
 Under `jekyll serve`, a page is rebuilt when a target it read changes, because
@@ -279,6 +283,8 @@ as `include-not-found` are logged once, by the include pass, but count toward
 A newer engine can report findings an older one did not, so a site that passes
 `strict` today can fail after an engine upgrade. In Carve 0.2 a glued alignment
 marker is cell text (U-056), and `caption-looking-paragraph` is on by default.
+Since carve-lang 0.2.4 so is `markdown-table-separator-row`, which reports the
+`|---|` line of a pasted Markdown table.
 
 ### `carve.lint_rules` - turning single lint rules on or off
 
