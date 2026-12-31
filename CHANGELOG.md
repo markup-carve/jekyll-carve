@@ -8,7 +8,7 @@ moves therefore get an entry of their own.
 
 ## [Unreleased]
 
-## [0.2.3] - 2026-12-30
+## [0.2.3] - 2026-12-31
 
 Incremental builds pick up changed settings, symbol files and includes, and excerpts resolve their includes against their own post.
 
@@ -32,6 +32,8 @@ Incremental builds pick up changed settings, symbol files and includes, and exce
 
 ### Improvements
 
+- With carve-lang 0.2.4, `carve.lint` reports a Markdown `|---|` line in a table, which stops a build with `lint: strict`. Mark the header cells with `|=` and delete the line (#97).
+- With carve-lang 0.2.4, a page reads at most 1,000 includes, refused ones counted too, and `carve.tableChart` in `carve.extensions` adds chart data to tables with `{chart=bar}`, `line` or `pie` (#97).
 - Lint is faster on pages with many findings: 8,000 findings take 0.4 instead of 1.0 seconds (#89).
 
 ## [0.2.2] - 2026-12-19
