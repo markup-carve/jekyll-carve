@@ -155,6 +155,10 @@ carve:
 With `incremental: true`, an edit to a file named here renders every Carve page
 and every page showing a Carve excerpt again, as a changed setting does.
 
+A plugin that changes `carve.symbols` has to do so in a site hook such as
+`:site, :post_read`. The map is read once per build, when the first page
+renders, so a change in a `:pages` or `:posts` hook may come too late.
+
 A path is resolved against the site source and confined to it, symlinks
 included - a link inside the source pointing at a file outside it is refused
 rather than followed. A name that
